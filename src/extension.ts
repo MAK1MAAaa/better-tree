@@ -4,6 +4,7 @@ import { html } from './panel';
 import { analyze, isAIConfigured, probeAI, readAISettings, saveAISettings } from './ai';
 import { readDirectorySettings, saveDirectorySettings } from './settings';
 import { Review, Output } from './session';
+import { watchWorkspace } from './watcher';
 import type { Action } from './types';
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -21,6 +22,7 @@ function isAction(v: unknown): v is Action {
 type View = 'history' | 'overview' | 'single';
 type Destination = View | 'settings' | 'configure';
 type Request = HistoryRequest & {
+  draftId?: string;
   section?: 'directory' | 'ai';
   mode?: 'models' | 'test';
   settings?: unknown;
@@ -37,9 +39,8 @@ type Request = HistoryRequest & {
 
 class Controller implements vscode.Disposable {
   private review?: Review;
-  private watch?: vscode.FileSystemWatcher;
+  private watch?: vscode.Disposable;
   private changes = new Set<string>();
-  private timer?: NodeJS.Timeout;
   private tasks: Promise<void> = Promise.resolve();
   private closed = false;
   private readonly disposables: vscode.Disposable[] = [];
@@ -49,6 +50,7 @@ class Controller implements vscode.Disposable {
   private readonly git: HistorySession;
   private scan?: vscode.CancellationTokenSource;
   private readonly probes = new Map<string, AbortController>();
+  private analyses = new AbortController();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -73,10 +75,10 @@ class Controller implements vscode.Disposable {
     this.disposables.push(
       this.panel.onDidDispose(() => {
         this.closed = true;
+        this.analyses.abort();
         this.git.reset();
         this.scan?.cancel();
         this.cancelProbes();
-        clearTimeout(this.timer);
         this.watch?.dispose();
         this.disposables.forEach((d) => d.dispose());
         onClose();
@@ -160,7 +162,7 @@ class Controller implements vscode.Disposable {
   }
 
   private enqueue(msg: Request) {
-    this.tasks = this.tasks
+    const task = this.tasks
       .then(async () => {
         if (this.closed) return;
         try {
@@ -176,29 +178,35 @@ class Controller implements vscode.Disposable {
         }
       })
       .catch((e) => this.send({ type: 'failed', message: errorText(e), sequence: msg.sequence }));
+    // Start with a consistent tree, but leave the queue free while AI waits for input or the network.
+    if (msg.type !== 'analyze') this.tasks = task;
+  }
+
+  private commitAnalysis(session: Review, validate: () => Promise<void>, save: () => Promise<void>) {
+    const write = this.tasks.then(async () => {
+      if (this.closed || session !== this.review) throw Error('工作区已切换，分析结果已失效。');
+      await validate();
+      if (this.closed) throw new vscode.CancellationError();
+      await save();
+    });
+    // The original analyze request reports failures to its own Webview sequence.
+    this.tasks = write.catch(() => {});
+    return write;
   }
 
   private async switchTo(folder: vscode.WorkspaceFolder) {
+    this.analyses.abort();
+    this.analyses = new AbortController();
     this.cancelProbes();
     this.git.reset();
     this.watch?.dispose();
-    clearTimeout(this.timer);
     this.changes.clear();
     const session = (this.review = new Review(folder, this.context.workspaceState));
-    const watcher = (this.watch = vscode.workspace.createFileSystemWatcher(
-      new vscode.RelativePattern(folder, '**/*')
-    ));
-    const notify = (uri: vscode.Uri) => {
-      if (this.review !== session || vscode.workspace.getWorkspaceFolder(uri)?.index !== folder.index) return;
-      const path = vscode.workspace.asRelativePath(uri, false).replaceAll('\\', '/');
-      if (/(^|\/)(node_modules|\.git)(\/|$)/.test(path) || /^\.better-tree\..+\.tmp$/.test(path)) return;
-      this.changes.add(path);
-      clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.enqueue({ type: 'external', root: folderKey(folder) }), 250);
-    };
-    watcher.onDidCreate(notify);
-    watcher.onDidDelete(notify);
-    watcher.onDidChange(notify);
+    this.watch = watchWorkspace(folder, (paths) => {
+      if (this.review !== session) return;
+      for (const path of paths) this.changes.add(path);
+      this.enqueue({ type: 'external', root: folderKey(folder) });
+    });
     await session.start();
   }
 
@@ -209,6 +217,7 @@ class Controller implements vscode.Disposable {
     const section = view === 'configure' ? 'ai' : 'directory';
     const roots = vscode.workspace.workspaceFolders;
     if (!roots?.length) {
+      this.analyses.abort();
       this.cancelProbes();
       this.git.reset();
       this.review = undefined;
@@ -325,6 +334,11 @@ class Controller implements vscode.Disposable {
         if (!isAction(msg.action)) throw Error('预演操作无效。');
         select = await session.act(msg.action);
         break;
+      case 'confirmMigration':
+        if (!msg.draftId || msg.root !== folderKey(session.folder)) throw Error('请重新核对当前预演。');
+        await session.confirmMigration(msg.draftId);
+        this.send({ type: 'notice', message: '已确认迁移，说明已同步，草稿已清空' });
+        break;
       case 'reset':
         if (
           (await vscode.window.showWarningMessage(
@@ -348,16 +362,23 @@ class Controller implements vscode.Disposable {
           throw Error('说明无效。');
         await session.edit(msg.id, msg.value.trim(), msg.before);
         break;
-      case 'analyze':
+      case 'analyze': {
         if (!strings(msg.ids)) return;
         if (!isAIConfigured(this.context) && vscode.workspace.isTrusted) {
           this.send({ type: 'openSettings', section: 'ai', resume: { ids: msg.ids, deep: msg.deep === true } });
           return;
         }
-        await session.analyze(msg.ids, msg.deep === true, (items) =>
-          analyze(this.context, session.root, items, msg.deep === true)
+        let validate: () => Promise<void>;
+        const { signal } = this.analyses;
+        await session.analyze(
+          msg.ids,
+          msg.deep === true,
+          (items) =>
+            analyze(this.context, session.root, items, msg.deep === true, (check) => (validate = check), signal),
+          (save) => this.commitAnalysis(session, validate, save)
         );
         break;
+      }
       case 'refresh':
         await session.refresh();
         break;

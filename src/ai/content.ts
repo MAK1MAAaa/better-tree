@@ -14,12 +14,21 @@ export interface AnalysisItem {
 
 const privatePath =
   /^(?:\.env(?:\..*)?|\.git|\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.npmrc|\.yarnrc(?:\.yml)?|\.pypirc|\.netrc|\.git-credentials|\.htpasswd|\.better-tree\.json|id_(?:rsa|ecdsa|ed25519|dsa)(?:\.pub)?|.*\.(?:pem|pfx|p12|key|keystore|jks|kdbx|der|crt|cer)|(?:.*[._-])?(?:credentials?|secrets?|private[._-]?keys?|api[._-]?keys?|tokens?|passwords?)(?:[._-].*)?)$/i;
-const sensitiveText =
-  /-----BEGIN [^\n]*PRIVATE KEY-----|\b(?:sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{20,}|AKIA[A-Z0-9]{16})\b|(?:api[_-]?key|secret|password|access[_-]?token)["']?\s*[:=]\s*["'][^"'\n]{4,}["']/i;
+const knownCredential =
+  /-----BEGIN [^\n]{0,80}PRIVATE KEY-----|\b(?:sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{20,}|AKIA[A-Z0-9]{16})\b|(?:xox[abeprs]|xapp)-[a-z0-9]|hooks\.slack(?:-gov)?\.com\/services\//i;
+const uriWithPassword = /\b[a-z][a-z0-9+.-]{0,63}:\/\/[^/\s:@?#]*:[^/\s@?#]+@/i;
+// Match suffixes such as DB_PASSWORD, while retaining ordinary parameter types and comparisons.
+const credentialAssignment =
+  /(?:api[_-]?key|secret|password|access[_-]?token)["']?\s*(?:=(?!=|>)\s*|:\s*(?!(?:string|number|boolean|unknown|any)(?:\[\])?[ \t]*(?:[,;)}|\r\n]|$)))\S/i;
+
+function sensitiveText(value: string): boolean {
+  return knownCredential.test(value) || uriWithPassword.test(value) || credentialAssignment.test(value);
+}
 
 export function allowedPath(path: string): boolean {
   return (
     !/[\\:\x00-\x1f\x7f]/.test(path) &&
+    !sensitiveText(path) &&
     path.split('/').every((part) => part !== '' && part !== '.' && part !== '..' && !privatePath.test(part))
   );
 }
@@ -78,7 +87,7 @@ export function summarize(source: string): string {
 export function analysisItem(entry: Entry, deep: boolean, data?: Uint8Array): AnalysisItem | undefined {
   if (entry.error || entry.kind === 'link' || !allowedPath(entry.id)) return;
   const item: AnalysisItem = { path: entry.id, kind: entry.kind };
-  if (entry.description && !sensitiveText.test(entry.description))
+  if (entry.description && !sensitiveText(entry.description))
     item.description = entry.description.slice(0, 500);
   if (entry.kind === 'directory') return item;
   if (!data || data.length > maxFileBytes) return;
@@ -88,9 +97,10 @@ export function analysisItem(entry: Entry, deep: boolean, data?: Uint8Array): An
   } catch {
     return;
   }
-  if (/[\x00-\x08\x0b\x0e-\x1f]/.test(text)) return;
+  // Scan before truncating header comments so a clipped URI cannot leak a partial password.
+  if (/[\x00-\x08\x0b\x0e-\x1f]/.test(text) || sensitiveText(text)) return;
   const content = deep ? text : summarize(text);
-  if (sensitiveText.test(content)) return;
+  if (!deep && sensitiveText(content)) return;
   if (deep) item.source = content;
   else item.summary = content;
   return item;
@@ -140,7 +150,7 @@ export function parseSuggestions(content: string, items: AnalysisItem[]): Map<st
       suggestions.has(item.path) ||
       !description ||
       description.length > 500 ||
-      sensitiveText.test(description)
+      sensitiveText(description)
     )
       throw invalid;
     suggestions.set(item.path, description);

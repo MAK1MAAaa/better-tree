@@ -23,6 +23,10 @@ function checkName(name: string): void {
   }
 }
 
+export function pathKey(path: string, caseSensitive: boolean) {
+  return caseSensitive ? path : path.normalize('NFC').toLowerCase();
+}
+
 /** Replay a draft against a snapshot. Only IDs, never destination paths, identify nodes. */
 export function project(entries: Entry[], actions: Action[], caseSensitive: boolean): Row[] {
   const nodes = new Map<string, Row>();
@@ -111,7 +115,7 @@ export function project(entries: Entry[], actions: Action[], caseSensitive: bool
       if (node.parent !== parentOf(node.id)) node.change = 'moved';
       else if (node.name !== node.id.slice(node.id.lastIndexOf('/') + 1)) node.change = 'renamed';
     }
-    const key = caseSensitive ? node.path : node.path.normalize('NFC').toLowerCase();
+    const key = pathKey(node.path, caseSensitive);
     const other = occupied.get(key);
     if (other) {
       node.conflict = other.conflict = '目标路径重名，请改名或更换目录。';

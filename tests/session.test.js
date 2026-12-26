@@ -38,12 +38,172 @@ async function setup(t, extra = {}, exclude = []) {
   await review.load('src');
   return {
     review,
+    state,
     reopen,
     files,
     disk: (id) => root.fsPath + '/' + id,
     shared: async () => JSON.parse(await fs.readFile(root.fsPath + '/' + notes, 'utf8')),
   };
 }
+
+test('真实移动并重开后，确认迁移消除重复目标并以最新说明替换旧键', async (t) => {
+  const { review, reopen, disk, shared, files } = await setup(t);
+  await review.load('src/forms');
+  await review.act(move('src/auth', form));
+  const target = 'src/auth/Login.ts';
+  await fs.rename(disk(form), disk(target));
+  await review.refresh();
+  assert.equal(review.snapshot().rows.filter((r) => r.path === target && r.conflict).length, 2);
+  const restored = await reopen();
+  await fs.writeFile(disk(notes), JSON.stringify({ [form]: '最新说明', unrelated: '保留' }));
+  await restored.confirmMigration();
+  assert.deepEqual(await shared(), { [target]: '最新说明', unrelated: '保留' });
+  assert.equal(await fs.readFile(disk(target), 'utf8'), files[form]);
+  assert.equal(row(restored, target).description, '最新说明');
+  assert.ok(!restored.snapshot().rows.some((r) => r.conflict || r.change));
+  assert.ok(!restored.snapshot().undo && !restored.snapshot().redo);
+  assert.ok(!(await reopen()).snapshot().undo);
+});
+
+test('目录迁移覆盖折叠后代、单独移出的文件和新目录说明，忽略已撤销的步骤', async (t) => {
+  const nested = 'src/forms/fields/Password.ts';
+  const { review, disk, shared } = await setup(t, {
+    [notes]: JSON.stringify({ 'src/forms': '表单', [nested]: '密码', [form]: '登录', 'src/forms2': '保留' }),
+  });
+  await review.load('src/forms');
+  const id = await review.act({ type: 'create', name: 'widgets', parent: '' });
+  await review.edit(id, '组件', '');
+  await review.act(move(id, 'src/forms'));
+  await review.act(move('src/auth', form));
+  await review.act(rename(form, 'Undone.ts'));
+  await review.history('undo');
+  await fs.mkdir(disk('widgets'));
+  await fs.rename(disk(form), disk('src/auth/Login.ts'));
+  await fs.rename(disk('src/forms'), disk('widgets/forms'));
+  await review.confirmMigration();
+  assert.deepEqual(await shared(), {
+    widgets: '组件',
+    'widgets/forms': '表单',
+    'widgets/forms/fields/Password.ts': '密码',
+    'src/auth/Login.ts': '登录',
+    'src/forms2': '保留',
+  });
+  assert.equal(row(review, 'widgets/forms').description, '表单');
+  assert.ok(!review.snapshot().redo);
+});
+
+test('确认拒绝源仍存在、目标缺失、类型变化、符号链接和不同的目标说明，保留整份草稿', async (t) => {
+  const { review, reopen, disk, shared } = await setup(t);
+  await review.load('src/forms');
+  await review.act(move('src/auth', form));
+  const target = 'src/auth/Login.ts';
+  await fs.copyFile(disk(form), disk(target));
+  await assert.rejects(review.confirmMigration(), /原路径/);
+  await fs.unlink(disk(target));
+  await fs.unlink(disk(form));
+  await assert.rejects(review.confirmMigration(), /目标/);
+  await fs.mkdir(disk(target));
+  await assert.rejects(review.confirmMigration(), /类型/);
+  await fs.rmdir(disk(target));
+  await fs.symlink(disk(hook), disk(target));
+  await assert.rejects(review.confirmMigration(), /链接/);
+  await fs.unlink(disk(target));
+  await fs.writeFile(disk(target), '文件');
+  const values = { [form]: '原说明', [target]: '目标说明' };
+  await fs.writeFile(disk(notes), JSON.stringify(values));
+  await assert.rejects(review.confirmMigration(), /说明/);
+  assert.deepEqual(await shared(), values);
+  assert.equal(row(await reopen(), form).path, target);
+});
+
+test('带说明的后代未迁移及交换路径时不能确认，大小写改名按目录项的真实拼写核对', async (t) => {
+  const { review, disk, shared } = await setup(t);
+  await review.act(rename('src/forms', 'fields'));
+  await fs.rename(disk('src/forms'), disk('src/fields'));
+  await fs.rename(disk('src/fields/Login.ts'), disk('src/fields/login.ts'));
+  await assert.rejects(review.confirmMigration(), /Login\.ts/);
+  await review.history('reset');
+  await review.load('src/fields');
+  await review.act(rename('src/fields', 'auth'));
+  await review.act(rename('src/auth', 'fields'));
+  await assert.rejects(review.confirmMigration(), /原路径|复用/);
+  await review.history('reset');
+  await review.act(rename('src/fields/login.ts', 'Login.ts'));
+  await fs.rename(disk('src/fields/login.ts'), disk('src/fields/Login.ts'));
+  await review.confirmMigration();
+  assert.equal(row(review, 'src/fields/Login.ts').kind, 'file');
+  assert.equal((await shared())[form], '人工说明');
+});
+
+test('迁移写入失败或持久化清理失败时保留草稿，可安全重试', async (t) => {
+  const { review, reopen, state, disk, shared } = await setup(t);
+  await review.load('src/forms');
+  await review.act(rename(form, 'Index.ts'));
+  await fs.rename(disk(form), disk('src/forms/Index.ts'));
+  const write = t.mock.method(vscode.workspace.fs, 'rename', async () => { throw Error('无法写入'); });
+  await assert.rejects(review.confirmMigration(), /无法写入/);
+  assert.equal((await shared())[form], '人工说明');
+  write.mock.restore();
+  const clear = t.mock.method(state, 'update', async () => { throw Error('清理失败'); });
+  await assert.rejects(review.confirmMigration(), /清理失败/);
+  assert.ok(review.snapshot().undo && (await reopen()).snapshot().undo);
+  clear.mock.restore();
+  await review.confirmMigration();
+  assert.equal((await shared())['src/forms/Index.ts'], '人工说明');
+  assert.ok(!review.snapshot().undo);
+});
+
+test('父目录改名后仍留有单独移出文件的副本时，不能确认整次迁移', async (t) => {
+  const { review, disk, shared } = await setup(t);
+  await review.load('src/forms');
+  await review.act(rename('src/forms', 'widgets'));
+  await review.act(move('src/auth', form));
+  await fs.rename(disk('src/forms'), disk('src/widgets'));
+  await fs.copyFile(disk('src/widgets/Login.ts'), disk('src/auth/Login.ts'));
+  await assert.rejects(review.confirmMigration(), /widgets\/Login\.ts/);
+  assert.equal((await shared())[form], '人工说明');
+  assert.ok(review.snapshot().undo);
+});
+
+test('迁移对目标说明使用预演相同的大小写规则', async (t) => {
+  const values = { [form]: '原说明', 'src/auth/LOGIN.ts': '另一条说明' };
+  const { review, disk, shared } = await setup(t, { [notes]: JSON.stringify(values) });
+  vscode.workspace.getConfiguration = () => ({ get: (key) => key === 'caseSensitive' ? 'no' : [] });
+  await review.load('src/forms');
+  await review.act(move('src/auth', form));
+  await fs.rename(disk(form), disk('src/auth/Login.ts'));
+  await assert.rejects(review.confirmMigration(), /说明/);
+  assert.deepEqual(await shared(), values);
+  assert.ok(review.snapshot().undo);
+});
+
+test('受限工作区、未保存说明及核对期间新增的说明均会阻止清空草稿', async (t) => {
+  const { review, disk, reopen, shared } = await setup(t);
+  await review.act(rename('src/forms', 'widgets'));
+  await fs.rename(disk('src/forms'), disk('src/widgets'));
+  const ws = vscode.workspace;
+  t.after(() => {
+    ws.isTrusted = true;
+    ws.textDocuments = [];
+  });
+  ws.isTrusted = false;
+  await assert.rejects(review.confirmMigration(), /受信任/);
+  ws.isTrusted = true;
+  ws.textDocuments = [{ uri: vscode.Uri.joinPath(review.root, notes), isDirty: true }];
+  await assert.rejects(review.confirmMigration(), /未保存/);
+  ws.textDocuments = [];
+  const read = ws.fs.readDirectory;
+  const external = { [form]: '新说明', 'src/forms/fields': '字段' };
+  t.mock.method(ws.fs, 'readDirectory', async (uri) => {
+    await fs.writeFile(disk(notes), JSON.stringify(external));
+    return read(uri);
+  }, { times: 1 });
+  await assert.rejects(review.confirmMigration(), /刚刚发生变化/);
+  assert.deepEqual(await shared(), external);
+  assert.ok((await reopen()).snapshot().undo);
+  await review.confirmMigration();
+  assert.equal((await shared())['src/widgets/fields'], '字段');
+});
 
 test('草稿重开后虚拟说明与历史仍在，批量移动按一步撤销，不修改仓库', async (t) => {
   const { review, reopen, disk, files } = await setup(t);

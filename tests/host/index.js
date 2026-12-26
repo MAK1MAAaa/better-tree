@@ -282,6 +282,27 @@ async function check(folder, token, passed) {
 
   await checkSettings(ext, session);
   passed.push('设置命令、工作区配置保存、目录刷新和继承恢复');
+  await session.load('src/components');
+  await session.act({ type: 'move', ids: [form], parent: 'src/features' });
+  const target = 'src/features/LoginForm.tsx';
+  const { draftId } = session.snapshot();
+  await assert.rejects(session.confirmMigration(draftId), /原路径/);
+  fs.renameSync(path.join(root, form), path.join(root, target));
+  await session.refresh();
+  assert.ok(find(form).conflict);
+  const panel = require('./panel').createPanel(ext);
+  try {
+    const confirmed = await panel.confirmMigration(session.snapshot(), folder);
+    assert.equal(confirmed, draftId);
+    await session.confirmMigration(confirmed);
+  } finally {
+    panel.dispose();
+  }
+  assert.equal(readNotes()[target], '已核对');
+  assert.equal(readNotes()[form], undefined);
+  assert.equal(find(target).description, '已核对');
+  assert.ok(!session.snapshot().undo && !session.snapshot().rows.some((r) => r.conflict));
+  passed.push('确认外部迁移、同步路径说明并清空草稿');
   const wide = path.join(path.dirname(root), 'wide');
   const timings = fs.existsSync(wide) ? await benchmark(Review, wide, ext) : undefined;
   await vscode.commands.executeCommand('betterTree.open', folder.uri);
