@@ -164,10 +164,6 @@
             <input id="prefEndpoint" type="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/v1" />
           </div>
           <div class="pref-field">
-            <label for="prefModel">模型名称</label>
-            <input id="prefModel" autocomplete="off" spellcheck="false" placeholder="输入模型 ID" />
-          </div>
-          <div class="pref-field">
             <div class="pref-line">
               <label for="prefKey">API Key</label>
               <span class="pref-origin" id="keyState"></span>
@@ -178,8 +174,28 @@
               <input id="prefKey" type="password" autocomplete="new-password" spellcheck="false" />
             </div>
           </div>
+          <div class="pref-field">
+            <div class="pref-line">
+              <label for="prefModel">模型名称</label>
+              <span id="modelCount" class="pref-origin" role="status"></span>
+              <button id="refreshModels" class="pref-reset" disabled>
+                <i data-icon="refresh"></i><span>刷新列表</span>
+              </button>
+            </div>
+            <div id="modelField" class="pref-input-row">
+              <input id="prefModel" role="combobox" aria-autocomplete="list" aria-controls="modelList"
+                aria-expanded="false" autocomplete="off" spellcheck="false" placeholder="选择模型或输入模型 ID" />
+              <button id="toggleModels" aria-label="选择模型" title="选择模型" disabled><i data-icon="down"></i></button>
+            </div>
+            <div id="modelError" role="status" hidden></div>
+          </div>
+          <div class="pref-line" id="connection">
+            <button id="testConnection" disabled><i data-icon="pulse"></i><span>测试连接</span></button>
+            <span id="testResult" role="status"></span>
+          </div>
         </section>
       </div>
+      <div id="modelList" role="listbox" aria-label="可用模型" hidden></div>
       <div id="prefError" role="alert" hidden></div>
       <div class="pref-actions">
         <button id="prefReset"><i data-icon="undo"></i><span>恢复默认</span></button>
@@ -193,6 +209,7 @@
         <button id="prefLeave">放弃更改</button>
       </div>
     </dialog>
+    <script nonce="__NONCE__" src="__MODELS_JS__"></script>
     <script nonce="__NONCE__" src="__SETTINGS_JS__"></script>
     <script nonce="__NONCE__" src="__MAPJS__"></script>
     <script nonce="__NONCE__" src="__GITJS__"></script>

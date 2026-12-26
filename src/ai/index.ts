@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { Entry } from '../types';
-import { normalizeEndpoint, requestCompletion } from './client';
+import { normalizeEndpoint, requestCompletion, requestModels } from './client';
 import {
   allowedPath,
   analysisItem,
@@ -24,33 +24,61 @@ export function isAIConfigured(context: vscode.ExtensionContext): boolean {
   return !!context.globalState.get<Settings>(settingsKey);
 }
 
-export async function readAISettings(context: vscode.ExtensionContext) {
-  const { endpoint = '', model = '' } = context.globalState.get<Settings>(settingsKey) ?? {};
+async function readKey(context: vscode.ExtensionContext, endpoint: string) {
   try {
-    const hasKey = !!endpoint && !!(await context.secrets.get(secretKey(endpoint)));
-    return { endpoint, model, hasKey };
+    return await context.secrets.get(secretKey(endpoint));
   } catch {
     throw new Error('无法读取密钥状态，请检查系统密钥存储。');
   }
 }
 
-export async function saveAISettings(context: vscode.ExtensionContext, input: unknown): Promise<void> {
+export async function readAISettings(context: vscode.ExtensionContext) {
+  const { endpoint = '', model = '' } = context.globalState.get<Settings>(settingsKey) ?? {};
+  const hasKey = !!endpoint && !!(await readKey(context, endpoint));
+  return { endpoint, model, hasKey };
+}
+
+function parseSettings(input: unknown, requireModel: boolean) {
   if (!input || typeof input !== 'object') throw new Error('AI 设置无效。');
-  const { endpoint: address, model: name, keyAction, key = '' } = input as Record<string, unknown>;
+  const { endpoint: address, model: name = '', keyAction, key = '' } = input as Record<string, unknown>;
   if (typeof address !== 'string') throw new Error('请输入服务地址。');
   const endpoint = normalizeEndpoint(address);
-  if (typeof name !== 'string' || !name.trim() || /[\r\n]/.test(name))
+  if (typeof name !== 'string' || (requireModel && !name.trim()) || /[\r\n]/.test(name))
     throw new Error('请输入有效的模型名称。');
-  const model = name.trim();
-  const previous = context.globalState.get<Settings>(settingsKey);
   if (keyAction !== 'keep' && keyAction !== 'replace' && keyAction !== 'clear')
     throw new Error('密钥操作无效。');
-  if (keyAction === 'clear' && previous?.endpoint !== endpoint)
-    throw new Error('服务地址已改变，无法清除此地址的密钥。');
   if (typeof key !== 'string' || (keyAction !== 'replace' && key !== ''))
     throw new Error('请检查 API Key 内容和密钥操作。');
   if (keyAction === 'replace' && (!key.trim() || /[\r\n]/.test(key)))
     throw new Error('API Key 不能为空或包含换行。');
+  return { endpoint, model: name.trim(), keyAction, key: key.trim() };
+}
+
+export async function probeAI(
+  context: vscode.ExtensionContext,
+  input: unknown,
+  mode: 'models' | 'test',
+  signal: AbortSignal
+): Promise<{ models?: string[]; verified: 'models' | 'chat' }> {
+  checkTrust();
+  if (mode !== 'models' && mode !== 'test') throw new Error('无效的服务测试类型。');
+  if (signal.aborted) throw new Error('已取消模型请求。');
+  const { endpoint, model, keyAction, key } = parseSettings(input, false);
+  const token = keyAction === 'keep' ? await readKey(context, endpoint) : key || undefined;
+  checkTrust();
+  if (mode === 'models' || !model) {
+    return { verified: 'models', models: await requestModels(endpoint, token, signal) };
+  }
+  const body = JSON.stringify({ model, messages: [{ role: 'user', content: 'Reply only OK.' }] });
+  await requestCompletion(endpoint, token, body, signal, fetch, 30_000);
+  return { verified: 'chat' };
+}
+
+export async function saveAISettings(context: vscode.ExtensionContext, input: unknown): Promise<void> {
+  const { endpoint, model, keyAction, key } = parseSettings(input, true);
+  const previous = context.globalState.get<Settings>(settingsKey);
+  if (keyAction === 'clear' && previous?.endpoint !== endpoint)
+    throw new Error('服务地址已改变，无法清除此地址的密钥。');
 
   const id = secretKey(endpoint);
   const changed = keyAction !== 'keep';
@@ -58,7 +86,7 @@ export async function saveAISettings(context: vscode.ExtensionContext, input: un
   if (changed) {
     try {
       original = await context.secrets.get(id);
-      if (keyAction === 'replace') await context.secrets.store(id, key.trim());
+      if (keyAction === 'replace') await context.secrets.store(id, key);
       else await context.secrets.delete(id);
     } catch {
       throw new Error('无法更新 API Key，请检查系统密钥存储。');
@@ -166,7 +194,7 @@ export async function analyze(
   if (!items.length) throw new Error('未找到可发送的项目，已跳过敏感、不可读、过大、二进制文件和符号链接。');
   const body = buildRequest(settings.model, items);
   if (!(await confirmRequest(settings, items, body, deep, entries.length - items.length))) return new Map();
-  const key = await context.secrets.get(secretKey(endpoint));
+  const key = await readKey(context, endpoint);
   checkTrust();
   const content = await vscode.window.withProgress(
     {

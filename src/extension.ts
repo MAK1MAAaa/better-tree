@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { HistoryRequest, HistorySession, Revisions } from './history/revisions';
 import { html } from './panel';
-import { analyze, isAIConfigured, readAISettings, saveAISettings } from './ai';
+import { analyze, isAIConfigured, probeAI, readAISettings, saveAISettings } from './ai';
 import { readDirectorySettings, saveDirectorySettings } from './settings';
 import { Review, Output } from './session';
 import type { Action } from './types';
@@ -22,6 +22,7 @@ type View = 'history' | 'overview' | 'single';
 type Destination = View | 'settings' | 'configure';
 type Request = HistoryRequest & {
   section?: 'directory' | 'ai';
+  mode?: 'models' | 'test';
   settings?: unknown;
   id?: string;
   ids?: string[];
@@ -47,6 +48,7 @@ class Controller implements vscode.Disposable {
   private pendingView?: Destination;
   private readonly git: HistorySession;
   private scan?: vscode.CancellationTokenSource;
+  private readonly probes = new Map<string, AbortController>();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -73,6 +75,7 @@ class Controller implements vscode.Disposable {
         this.closed = true;
         this.git.reset();
         this.scan?.cancel();
+        this.cancelProbes();
         clearTimeout(this.timer);
         this.watch?.dispose();
         this.disposables.forEach((d) => d.dispose());
@@ -80,6 +83,16 @@ class Controller implements vscode.Disposable {
       }),
       this.panel.webview.onDidReceiveMessage((msg: Request) => {
         if (!msg || typeof msg.type !== 'string') return;
+        if (msg.type === 'probeAI') {
+          void this.probe(msg);
+          return;
+        }
+        if (msg.type === 'cancelProbe') {
+          this.cancelProbes(msg.mode);
+          this.send({ type: 'done', sequence: msg.sequence });
+          return;
+        }
+        if (msg.type === 'root' || msg.type === 'ready') this.cancelProbes();
         if (msg.type === 'cancelScan') {
           this.scan?.cancel();
           return;
@@ -166,6 +179,7 @@ class Controller implements vscode.Disposable {
   }
 
   private async switchTo(folder: vscode.WorkspaceFolder) {
+    this.cancelProbes();
     this.git.reset();
     this.watch?.dispose();
     clearTimeout(this.timer);
@@ -195,6 +209,7 @@ class Controller implements vscode.Disposable {
     const section = view === 'configure' ? 'ai' : 'directory';
     const roots = vscode.workspace.workspaceFolders;
     if (!roots?.length) {
+      this.cancelProbes();
       this.git.reset();
       this.review = undefined;
       this.watch?.dispose();
@@ -227,6 +242,39 @@ class Controller implements vscode.Disposable {
     if (preferences) this.send({ type: 'openSettings', section });
   }
 
+  private cancelProbes(mode?: string) {
+    for (const [key, controller] of this.probes) {
+      if (!mode || mode === key) {
+        controller.abort();
+        this.probes.delete(key);
+      }
+    }
+  }
+
+  // Model discovery must not block saves or tree navigation in the review queue.
+  private async probe({ mode, settings, root, sequence }: Request) {
+    if ((mode !== 'models' && mode !== 'test') || root !== (this.review?.root.toString() ?? '')) {
+      this.send({ type: 'probeResult', sequence, mode, error: '设置请求已失效，请重新打开面板。' });
+      this.send({ type: 'done', sequence });
+      return;
+    }
+    this.cancelProbes(mode);
+    const controller = new AbortController();
+    this.probes.set(mode, controller);
+    const start = performance.now();
+    try {
+      const result = await probeAI(this.context, settings, mode, controller.signal);
+      if (!controller.signal.aborted)
+        this.send({ type: 'probeResult', mode, sequence, ...result, ms: Math.round(performance.now() - start) });
+    } catch (error) {
+      if (!controller.signal.aborted)
+        this.send({ type: 'probeResult', mode, sequence, error: errorText(error) });
+    } finally {
+      if (this.probes.get(mode) === controller) this.probes.delete(mode);
+      this.send({ type: 'done', sequence });
+    }
+  }
+
   private async preferences(msg: Request) {
     const root = this.review?.root;
     if (msg.root !== (root?.toString() ?? '')) throw Error('工作区已切换，请重新打开设置。');
@@ -242,6 +290,7 @@ class Controller implements vscode.Disposable {
       sequence: msg.sequence,
       section: msg.section,
       data,
+      trusted: vscode.workspace.isTrusted,
       autoSensitive: !['darwin', 'win32'].includes(process.platform),
     });
   }

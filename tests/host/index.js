@@ -7,6 +7,7 @@ const { createServer } = require('node:http');
 const { once } = require('node:events');
 
 async function checkClient(ext) {
+  const { probeAI } = require(path.join(ext.extensionPath, 'out/ai'));
   const { requestCompletion } = require(path.join(ext.extensionPath, 'out/ai/client'));
   const { buildRequest, analysisItem, parseSuggestions } = require(
     path.join(ext.extensionPath, 'out/ai/content')
@@ -18,6 +19,7 @@ async function checkClient(ext) {
     for await (const chunk of req) body += chunk;
     requests.push({ body, path: req.url, method: req.method, auth: req.headers.authorization });
     res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+    if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'fixture' }] }));
     const content = JSON.stringify({ items: [{ id: 1, description: '计算商品总价' }] });
     res.end(JSON.stringify({ choices: [{ message: { content } }] }));
   });
@@ -38,6 +40,39 @@ async function checkClient(ext) {
       assert.equal(parseSuggestions(reply, [item]).get('test.ts'), '计算商品总价');
     }
     assert.equal(requests.length, 2);
+
+    const writes = [];
+    const context = {
+      globalState: { get: () => undefined, update: async () => writes.push('update') },
+      secrets: {
+        get: async () => undefined,
+        store: async () => writes.push('store'),
+        delete: async () => writes.push('delete'),
+      },
+    };
+    const input = { endpoint: url, model: 'fixture', keyAction: 'replace', key: 'LOCAL_TEST' };
+    const signal = new AbortController().signal;
+    for (const mode of ['models', 'test']) {
+      const result = await probeAI(context, mode === 'models' ? input : { ...input, model: '' }, mode, signal);
+      assert.deepEqual(result, { verified: 'models', models: ['fixture'] });
+      assert.deepEqual(requests.at(-1), {
+        method: 'GET',
+        path: '/v1/models',
+        auth: 'Bearer LOCAL_TEST',
+        body: '',
+      });
+    }
+    assert.deepEqual(await probeAI(context, input, 'test', signal), { verified: 'chat' });
+    const probe = requests.at(-1);
+    assert.equal(probe.method, 'POST');
+    assert.equal(probe.path, '/v1/chat/completions');
+    assert.equal(probe.auth, 'Bearer LOCAL_TEST');
+    const payload = JSON.parse(probe.body);
+    assert.equal(payload.model, input.model);
+    assert.ok(payload.messages.some((message) => message.role === 'user' && message.content));
+    assert.doesNotMatch(probe.body, /LOCAL_TEST|test\.ts|function total|return price|LoginForm|useAuth/);
+    assert.equal(requests.length, 5);
+    assert.deepEqual(writes, [], '模型列表和连接测试不得保存草稿或密钥');
   } finally {
     server.close();
   }
@@ -161,7 +196,7 @@ async function check(folder, token, passed) {
   assert.ok(ext.isActive);
   assert.ok(vscode.workspace.isTrusted);
   await checkClient(ext);
-  passed.push('本机回环服务摘要和深度请求');
+  passed.push('本机回环服务模型列表、连接测试、摘要和深度请求');
   await require('./revisions').checkRevisions(ext, process.env.BETTER_TREE_TEST_ROOT);
   passed.push('真实 Git 历史、只读文本差异与未提交修改隔离');
   const { Review } = require(path.join(ext.extensionPath, 'out/session'));

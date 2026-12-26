@@ -3,6 +3,7 @@
   const host = acquireVsCodeApi();
   const $ = (id) => document.getElementById(id);
   const paths = {
+    pulse: 'M2 12h5l3-9 4 18 3-9h5',
     map: 'M3 3h18v18H3zM12 3v18M12 11h9M3 16h9',
     history: 'M3 11a9 9 0 1 1 2.6 7M3 5v6h6M12 7v5l3 2',
     expand: 'M4 10h10v10H4zM8 6h10v10M7 15h4m-2-2v4',
@@ -1108,7 +1109,7 @@
     const msg = event.data;
     if (msg.type === 'state') loadState(msg);
     if (msg.type === 'openSettings') preferences.open(msg.section, msg.resume);
-    if (msg.type === 'settingsData') preferences.receive(msg);
+    if (msg.type === 'settingsData' || msg.type === 'probeResult') preferences.receive(msg);
     if (view === 'history' && msg.root === state.root) historyView.receive(msg);
     if (msg.type === 'notes' && msg.root === state.root && msg.version === state.version) {
       for (const [id, text] of msg.notes) {

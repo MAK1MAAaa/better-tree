@@ -11,6 +11,7 @@ export function html(context: Pick<vscode.ExtensionContext, 'extensionUri'>, web
     .replace('__GITCSS__', webview.asWebviewUri(resource('history.css')).toString())
     .replace('__SETTINGS_CSS__', webview.asWebviewUri(resource('settings.css')).toString())
     .replace('__SETTINGS_JS__', webview.asWebviewUri(resource('settings.js')).toString())
+    .replace('__MODELS_JS__', webview.asWebviewUri(resource('models.js')).toString())
     .replace('__MAPJS__', webview.asWebviewUri(resource('overview.js')).toString())
     .replace('__GITJS__', webview.asWebviewUri(resource('history.js')).toString())
     .replace('__CSS__', webview.asWebviewUri(resource('style.css')).toString())

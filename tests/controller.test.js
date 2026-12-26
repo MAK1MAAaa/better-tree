@@ -147,6 +147,41 @@ test('首次分析保留选中项和分析深度，等待在内置面板完成�
   assert.deepEqual(messages.at(-2), { type: 'openSettings', section: 'ai', resume });
 });
 
+test('设置探测不阻塞面板，取消或切换服务后不会向界面回传过期结果', async (t) => {
+  const root = await fixture(t, { 'project.ts': 'private project data' });
+  const { send, messages } = openController(t, root);
+  await send('ready');
+  let started;
+  const fetching = new Promise((resolve) => { started = resolve; });
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    if (url.includes('slow.example')) {
+      started();
+      return new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    }
+    return Promise.resolve(Response.json({ data: [{ id: 'fixture' }, { id: 'fixture' }] }));
+  });
+  const settings = { endpoint: 'https://slow.example/v1', key: 'LOCAL_TEST', keyAction: 'replace' };
+  const mode = 'models';
+  const slow = send('probeAI', { settings, mode });
+  await fetching;
+  await send('readSettings', { section: 'ai' });
+  assert.deepEqual(messages.at(-2).data, { endpoint: '', model: '', hasKey: false });
+  await send('cancelProbe', { mode });
+  await slow;
+  assert.ok(!messages.some((m) => m.type === 'probeResult'));
+  await send('probeAI', { settings: { ...settings, endpoint: 'https://next.example/v1' }, mode });
+  const response = messages.at(-2);
+  assert.equal(response.type, 'probeResult');
+  assert.deepEqual(response.models, ['fixture']);
+  assert.equal(response.verified, 'models');
+  assert.ok(response.ms >= 0);
+  await send('probeAI', { mode, settings, root: 'file:///another' });
+  assert.match(messages.at(-2).error, /失效/);
+  assert.doesNotMatch(JSON.stringify(messages), /LOCAL_TEST/);
+});
+
 test('Webview 消息经扩展宿主导出 Markdown，冲突时不写出指令', { timeout: 15000 }, async (t) => {
   const root = await fixture(t, {
     'src/forms/Login.tsx': '// 登录表单\n',

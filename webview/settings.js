@@ -45,6 +45,17 @@
     const actions = panel.querySelector('.pref-actions');
     const tabs = { directory: $('prefDirectory'), ai: $('prefAI') };
     let section, data, draft, resume, reading, saving, nextAction, clearKey = false;
+    const picker = window.createModelPicker({ $, send, icon, settings: aiSettings, changed: update });
+
+    function aiSettings() {
+      const settings = {
+        endpoint: endpoint.value.trim(),
+        model: model.value.trim(),
+        keyAction: clearKey ? 'clear' : key.value ? 'replace' : 'keep',
+      };
+      if (key.value) settings.key = key.value;
+      return settings;
+    }
 
     function error(text = '') {
       $('prefError').textContent = text;
@@ -70,6 +81,7 @@
     }
 
     function clearFields() {
+      picker.reset();
       key.value = endpoint.value = model.value = rule.value = '';
       clearKey = false;
       data = draft = nextAction = resume = reading = saving = undefined;
@@ -202,6 +214,10 @@
     }
 
     function receive(msg) {
+      if (msg.type === 'probeResult') {
+        if (panel.open && section === 'ai') picker.receive(msg);
+        return true;
+      }
       if (!panel.open || !msg.sequence || (msg.sequence !== reading && msg.sequence !== saving)) return false;
       if (msg.type === 'failed') {
         reading = saving = undefined;
@@ -224,6 +240,7 @@
         endpoint.value = data.endpoint;
         model.value = data.model;
         showKey();
+        picker.open(msg.trusted);
         if (!data.endpoint) endpoint.focus();
       }
       return true;
@@ -242,12 +259,8 @@
           missing.focus();
           return;
         }
-        settings = {
-          endpoint: endpoint.value.trim(),
-          model: model.value.trim(),
-          keyAction: clearKey ? 'clear' : key.value ? 'replace' : 'keep',
-        };
-        if (key.value) settings.key = key.value;
+        settings = aiSettings();
+        picker.reset();
       }
       const job = send('saveSettings', { section, settings }, () => {
         if (saving !== job) return;
@@ -314,13 +327,18 @@
       // A credential typed for one endpoint must never silently follow an address change.
       key.value = '';
       clearKey = false;
+      picker.reset();
       showKey();
     };
-    model.oninput = update;
-    key.oninput = showKey;
+    key.oninput = () => {
+      picker.reset();
+      showKey();
+    };
     $('clearKey').onclick = () => {
       clearKey = !clearKey;
+      picker.reset();
       showKey();
+      picker.schedule();
     };
     return { open, receive, close };
   };

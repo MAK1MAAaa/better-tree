@@ -7,7 +7,7 @@ const {
   maxEntries,
   maxFileBytes,
 } = require('../out/ai/content');
-const { normalizeEndpoint, requestCompletion } = require('../out/ai/client');
+const { normalizeEndpoint, requestCompletion, requestModels } = require('../out/ai/client');
 
 const entry = { id: 'src/auth/LoginForm.tsx', kind: 'file', description: '登录组件' };
 const source = [
@@ -139,10 +139,13 @@ test('服务异常、限流、取消和超时不会返回错误页中的原始�
       init.signal.addEventListener('abort', () => reject(new Error('LEAK_MARKER')));
     });
   await assert.rejects(requestCompletion(endpoint, '', body, controller.signal, delayed, 10), /超时/);
+  await assert.rejects(requestModels(endpoint, '', controller.signal, delayed, 10), /超时/);
   const cancel = new AbortController();
   const pending = requestCompletion(endpoint, '', body, cancel.signal, delayed);
+  const list = requestModels(endpoint, '', cancel.signal, delayed);
   cancel.abort();
   await assert.rejects(pending, /已取消/);
+  await assert.rejects(list, /已取消/);
 });
 
 function settingsFixture() {
@@ -165,8 +168,103 @@ vscode.window = {};
 vscode.ProgressLocation = { Notification: 15 };
 vscode.QuickPickItemKind = { Separator: -1 };
 vscode.TabInputText = class {};
-const { readAISettings, saveAISettings, isAIConfigured, analyze } = loadWithVSCode('../out/ai');
+const { readAISettings, saveAISettings, isAIConfigured, analyze, probeAI } = loadWithVSCode('../out/ai');
 const config = { endpoint, model: 'example', keyAction: 'replace', key: 'TEST_KEY' };
+
+test('模型查询使用当前草稿，密钥按地址隔离且试用、清除均不改动已保存配置', async (t) => {
+  const { context, keys } = settingsFixture();
+  await saveAISettings(context, config);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push({ url, ...init });
+    return Response.json({ data: [{ id: 'route/a' }, { id: ' b ' }, { id: 'route/a' }, null] });
+  });
+  const other = 'https://other.example/v1';
+  const keep = { endpoint: endpoint + '/chat/completions/', keyAction: 'keep', model: 'draft' };
+  for (const [input, token] of [
+    [keep, 'TEST_KEY'],
+    [{ ...keep, keyAction: 'clear' }, undefined],
+    [{ ...keep, endpoint: other }, undefined],
+    [{ ...config, endpoint: other, key: ' TEMP_KEY ' }, 'TEMP_KEY'],
+  ]) {
+    const result = await probeAI(context, input, 'models', controller.signal);
+    assert.deepEqual(result, { verified: 'models', models: ['route/a', 'b'] });
+    const req = calls.at(-1);
+    assert.equal(req.method, 'GET');
+    assert.equal(req.url, (input.endpoint === other ? other : endpoint) + '/models');
+    assert.equal(req.body, undefined);
+    assert.equal(req.redirect, 'error');
+    assert.equal(req.headers.Authorization, token && 'Bearer ' + token);
+  }
+  assert.deepEqual([...keys.values()], ['TEST_KEY']);
+  assert.deepEqual(await readAISettings(context), { endpoint, model: 'example', hasKey: true });
+});
+
+test('无模型时仅验证模型列表，指定模型时仅发送固定短消息，响应内容不回传', async (t) => {
+  const { context } = settingsFixture();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push({ url, ...init });
+    if (init.method === 'GET') return Response.json({ data: [] });
+    return Response.json({ choices: [{ message: { content: 'LEAK_MARKER' } }] });
+  });
+  const input = { ...config, source: 'WORKSPACE_MARKER' };
+  const list = await probeAI(context, { ...input, model: '  ' }, 'test', controller.signal);
+  assert.deepEqual(list, { verified: 'models', models: [] });
+  assert.equal(calls[0].url, endpoint + '/models');
+  assert.equal(calls[0].body, undefined);
+  assert.deepEqual(await probeAI(context, input, 'test', controller.signal), { verified: 'chat' });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, endpoint + '/chat/completions');
+  assert.equal(calls[1].method, 'POST');
+  assert.equal(calls[1].headers.Authorization, 'Bearer TEST_KEY');
+  assert.deepEqual(JSON.parse(calls[1].body), {
+    model: 'example',
+    messages: [{ role: 'user', content: 'Reply only OK.' }],
+  });
+  assert.equal(isAIConfigured(context), false);
+});
+
+test('模型列表兼容字符串和名称，过滤回显密钥，拒绝无效、超大或不可用的响应', async () => {
+  const get = (service) => requestModels(endpoint, 'TEST_KEY', controller.signal, service);
+  const data = ['first', { name: 'second' }, { id: 'TEST_KEY' }, 'TEST_KEY/echo', 'bad\nitem', 1];
+  for (const payload of [data, { models: data }]) {
+    assert.deepEqual(await get(async () => Response.json(payload)), ['first', 'second']);
+  }
+  for (const [response, pattern] of [
+    [Response.json({ error: 'LEAK_MARKER', data: [] }), /响应无效/],
+    [Response.json({ data: [{ id: 42 }] }), /响应无效/],
+    [new Response('LEAK_MARKER', { status: 404 }), /手动填写/],
+    [new Response('LEAK_MARKER', { status: 403 }), /拒绝访问/],
+    [new Response('x'.repeat(2 * 1024 * 1024 + 1)), /过大/],
+    [new Response(new ReadableStream({ start(c) { c.error(Error('LEAK_MARKER')); } })), /响应中断/],
+  ]) {
+    await assert.rejects(
+      get(async () => response),
+      (err) => pattern.test(err.message) && !err.message.includes('LEAK_MARKER')
+    );
+  }
+});
+
+test('受限工作区、无效地址和取消的测试不发请求，读取密钥后再次核对信任', async (t) => {
+  const { context } = settingsFixture();
+  const sent = t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [] }));
+  t.after(() => {
+    vscode.workspace.isTrusted = true;
+  });
+  await assert.rejects(probeAI(context, config, 'test', AbortSignal.abort()), /已取消/);
+  await assert.rejects(
+    probeAI(context, { ...config, endpoint: 'http://remote.example' }, 'models', controller.signal),
+    /HTTPS/
+  );
+  context.secrets.get = async () => {
+    vscode.workspace.isTrusted = false;
+    return 'TEST_KEY';
+  };
+  await assert.rejects(probeAI(context, { endpoint, keyAction: 'keep' }, 'models', controller.signal), /受限/);
+  await assert.rejects(probeAI(context, config, 'test', controller.signal), /受限/);
+  assert.equal(sent.mock.callCount(), 0);
+});
 
 test('设置读取仅返回密钥状态，保留和清除操作按标准化服务地址隔离', async () => {
   const { context, settings, keys } = settingsFixture();
