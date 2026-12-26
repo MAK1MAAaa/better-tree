@@ -1,0 +1,7 @@
+**/*
+!out/**/*.js
+!webview/*.js
+!webview/*.css
+!webview/*.html
+!package.json
+!README.md

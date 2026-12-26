@@ -1,0 +1,306 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  analysisItem,
+  buildRequest,
+  parseSuggestions,
+  maxEntries,
+  maxFileBytes,
+} = require('../out/ai/content');
+const { normalizeEndpoint, requestCompletion } = require('../out/ai/client');
+
+const entry = { id: 'src/auth/LoginForm.tsx', kind: 'file', description: '登录组件' };
+const source = [
+  '/** 用户登录表单 */',
+  "export const session = 'INITIALIZER_NOT_SHARED';",
+  "export function LoginForm(email: string, opt = 'SHOULD_NOT_LEAK') {",
+  "  const marker = 'BODY_NOT_SHARED';",
+  '  return marker;',
+  '}',
+  'export const handle = (event: Event) => dispatch("ARROW_BODY");',
+].join('\n');
+const data = Buffer.from(source);
+const item = analysisItem(entry, false, data);
+const folder = analysisItem({ kind: 'directory', id: 'src/auth', description: '认证模块' }, false);
+
+test('摘要只发送注释和声明，深度分析发送明确选中的源码', () => {
+  const body = buildRequest('test-model', [folder, item]);
+  const payload = JSON.parse(body);
+  const records = JSON.parse(payload.messages[1].content);
+  assert.equal(payload.model, 'test-model');
+  assert.equal(records[0].path, 'src/auth');
+  assert.equal(records[1].description, '登录组件');
+  assert.match(records[1].summary, /用户登录表单/);
+  assert.match(records[1].summary, /LoginForm\(email: string, opt\)/);
+  assert.match(records[1].summary, /handle\(event: Event\)/);
+  assert.doesNotMatch(body, /BODY_NOT_SHARED|INITIALIZER_NOT_SHARED|SHOULD_NOT_LEAK|ARROW_BODY/);
+  const deep = analysisItem(entry, true, data);
+  assert.equal(deep.source, source);
+  assert.equal(deep.summary, undefined);
+});
+
+test('敏感路径、越界、链接、二进制和大文件不会进入请求', () => {
+  for (const id of [
+    '.env.local',
+    'src/.env',
+    'keys/key.pem',
+    '.ssh/id_ed25519',
+    '.aws/config',
+    'service-credentials.json',
+    '.npmrc',
+    'secrets/app.ts',
+    '../leak',
+    '/abs',
+    'C:\\temp',
+    'src//test',
+  ]) {
+    assert.equal(analysisItem({ ...entry, id }, true, data), undefined, id);
+  }
+  assert.equal(analysisItem({ ...entry, kind: 'link' }, true, data), undefined);
+  assert.equal(analysisItem({ ...entry, error: 'no permission' }, true, data), undefined);
+  for (const invalid of [
+    Buffer.from([255]),
+    Buffer.from([0, 1]),
+    Buffer.alloc(maxFileBytes + 1),
+    Buffer.from("const apiKey = 'do-not-send'"),
+    Buffer.from('-----BEGIN PRIVATE KEY-----'),
+  ]) {
+    assert.equal(analysisItem(entry, true, invalid), undefined);
+  }
+  assert.throws(() => buildRequest('test', Array(maxEntries + 1).fill(item)), /缩小/);
+  assert.throws(() => buildRequest('test', [{ ...item, source: '测'.repeat(40000) }]), /96 KiB/);
+});
+
+test('AI 只能按编号提出候选说明，不能指定任意路径、重复或泄漏密钥', () => {
+  const value = JSON.stringify({ items: [{ id: 2, description: '渲染\n登录表单', path: '../unexpected' }] });
+  assert.deepEqual([...parseSuggestions(value, [folder, item])], [[entry.id, '渲染 登录表单']]);
+  for (const response of [
+    'bad json',
+    'null',
+    '{}',
+    '{"items":[]}',
+    '{"items":[{"id":0,"description":"x"}]}',
+    '{"items":[{"id":1,"description":"a"},{"id":1,"description":"b"}]}',
+    '{"items":[{"id":1,"description":"-----BEGIN PRIVATE KEY-----"}]}',
+  ])
+    assert.throws(() => parseSuggestions(response, [item]), /未返回有效/);
+});
+
+test('地址仅允许 HTTPS 或本机回环 HTTP，拒绝地址中的凭据和查询参数', () => {
+  assert.equal(normalizeEndpoint('https://example.org/v1/chat/completions/'), 'https://example.org/v1');
+  assert.equal(normalizeEndpoint('http://localhost:11434/v1/'), 'http://localhost:11434/v1');
+  assert.equal(normalizeEndpoint('http://127.0.0.1:8000'), 'http://127.0.0.1:8000');
+  assert.equal(normalizeEndpoint('http://[::1]:8080/'), 'http://[::1]:8080');
+  for (const value of [
+    'ftp://localhost',
+    'http://example.com',
+    'http://localhost.example',
+    'https://a:b@test.local',
+    'https://host/v1?key=secret',
+    'https://host/#path',
+  ]) {
+    assert.throws(() => normalizeEndpoint(value), /HTTPS/);
+  }
+});
+
+const endpoint = 'https://mock.example/v1';
+const body = buildRequest('model', [item]);
+const controller = new AbortController();
+
+test('模拟服务检查认证、请求路径以及禁用跳转，支持本地免密钥', async () => {
+  for (const key of ['TEST_KEY', undefined]) {
+    const service = async (url, init) => {
+      assert.equal(url, endpoint + '/chat/completions');
+      assert.equal(init.method, 'POST');
+      assert.equal(init.headers.Authorization, key ? 'Bearer TEST_KEY' : undefined);
+      assert.equal(init.redirect, 'error');
+      assert.equal(init.body, body);
+      return Response.json({ choices: [{ message: { content: 'result' } }] });
+    };
+    assert.equal(await requestCompletion(endpoint, key, body, controller.signal, service), 'result');
+  }
+});
+
+test('服务异常、限流、取消和超时不会返回错误页中的原始信息', async () => {
+  for (const [status, pattern] of [
+    [401, /拒绝访问/],
+    [429, /限流/],
+    [500, /HTTP 500/],
+    [200, /响应无效/],
+  ]) {
+    const service = async () => new Response('private-key LEAK_MARKER', { status });
+    await assert.rejects(
+      requestCompletion(endpoint, 'secret', body, controller.signal, service),
+      (error) => !error.message.includes('LEAK_MARKER') && pattern.test(error.message)
+    );
+  }
+  const delayed = (_, init) =>
+    new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => reject(new Error('LEAK_MARKER')));
+    });
+  await assert.rejects(requestCompletion(endpoint, '', body, controller.signal, delayed, 10), /超时/);
+  const cancel = new AbortController();
+  const pending = requestCompletion(endpoint, '', body, cancel.signal, delayed);
+  cancel.abort();
+  await assert.rejects(pending, /已取消/);
+});
+
+function settingsFixture() {
+  const settings = new Map();
+  const keys = new Map();
+  const context = {
+    globalState: { get: (key) => settings.get(key), update: (key, value) => settings.set(key, value) },
+    secrets: {
+      get: (key) => keys.get(key),
+      store: (key, value) => keys.set(key, value),
+      delete: (key) => keys.delete(key),
+    },
+  };
+  return { context, settings, keys };
+}
+
+const { fixture, loadWithVSCode, vscode } = require('./fs-vscode');
+// The compiled namespace import captures the available VS Code properties on load.
+vscode.window = {};
+vscode.ProgressLocation = { Notification: 15 };
+vscode.QuickPickItemKind = { Separator: -1 };
+vscode.TabInputText = class {};
+const { readAISettings, saveAISettings, isAIConfigured, analyze } = loadWithVSCode('../out/ai');
+const config = { endpoint, model: 'example', keyAction: 'replace', key: 'TEST_KEY' };
+
+test('设置读取仅返回密钥状态，保留和清除操作按标准化服务地址隔离', async () => {
+  const { context, settings, keys } = settingsFixture();
+  assert.equal(isAIConfigured(context), false);
+  assert.deepEqual(await readAISettings(context), { endpoint: '', model: '', hasKey: false });
+  await saveAISettings(context, { ...config, endpoint: endpoint + '/chat/completions/', model: ' example ' });
+  assert.equal(isAIConfigured(context), true);
+  assert.deepEqual(settings.get('betterTree.ai'), { endpoint, model: 'example' });
+  assert.deepEqual(await readAISettings(context), { endpoint, model: 'example', hasKey: true });
+  const other = 'http://localhost:8000/v1';
+  await saveAISettings(context, { endpoint: other, model: 'local', keyAction: 'keep' });
+  assert.deepEqual(await readAISettings(context), { endpoint: other, model: 'local', hasKey: false });
+  await saveAISettings(context, { ...config, endpoint: other, key: 'OTHER_KEY' });
+  await assert.rejects(saveAISettings(context, { endpoint, model: 'new', keyAction: 'clear' }), /地址/);
+  assert.equal(keys.size, 2);
+  await saveAISettings(context, { endpoint, model: 'new', keyAction: 'keep' });
+  assert.equal(keys.get('betterTree.apiKey:' + endpoint), 'TEST_KEY');
+  await saveAISettings(context, { endpoint: endpoint + '/', model: 'new', keyAction: 'clear' });
+  assert.deepEqual(await readAISettings(context), { endpoint, model: 'new', hasKey: false });
+  assert.deepEqual([...keys.values()], ['OTHER_KEY']);
+});
+
+test('拒绝无效设置，保存失败时还原原密钥且错误不回显敏感内容', async () => {
+  const { context, settings, keys } = settingsFixture();
+  for (const patch of [
+    { endpoint: 'http://remote.example' },
+    { model: '   ' },
+    { model: 42 },
+    { keyAction: 'invalid' },
+    { keyAction: 'keep' },
+    { key: '' },
+    { key: 'line\nbreak' },
+    { key: {} },
+  ]) await assert.rejects(saveAISettings(context, { ...config, ...patch }));
+  assert.equal(settings.size, 0);
+  assert.equal(keys.size, 0);
+  await saveAISettings(context, config);
+  const fail = () => {
+    throw new Error('LEAK_MARKER');
+  };
+  context.globalState.update = fail;
+  for (const patch of [
+    { key: 'NEW_KEY' },
+    { keyAction: 'clear', key: '' },
+    { endpoint: 'https://other.example' },
+  ]) {
+    await assert.rejects(saveAISettings(context, { ...config, ...patch, model: 'new' }), /保存 AI 设置失败/);
+    assert.deepEqual([...keys.values()], ['TEST_KEY']);
+  }
+  context.secrets.store = fail;
+  await assert.rejects(saveAISettings(context, { ...config, key: 'NEW_KEY' }), /无法更新 API Key/);
+  assert.deepEqual(await readAISettings(context), { endpoint, model: 'example', hasKey: true });
+  context.secrets.get = fail;
+  await assert.rejects(readAISettings(context), /无法读取密钥状态/);
+});
+
+test('扩展仅在可信工作区和人工确认后请求，按服务隔离密钥，仅返回用户采纳项', async (t) => {
+  const fs = require('node:fs/promises');
+  const root = await fixture(t, { [entry.id]: source, 'extra.ts': '// 另一个文件', '.env': 'SECRET_MARKER' });
+  await fs.symlink(root.fsPath + '/src', root.fsPath + '/link', 'dir');
+  const entries = [
+    entry,
+    { id: 'extra.ts', kind: 'file' },
+    { id: '.env', kind: 'file' },
+    { id: 'link/auth/LoginForm.tsx', kind: 'file' },
+  ];
+  const { context, settings } = settingsFixture();
+  let confirm = false;
+  let preview;
+  let disposed = false;
+  const requests = [];
+  const inspected = [];
+  vscode.Uri.parse = (value) => value;
+  vscode.workspace.registerTextDocumentContentProvider = (_, provider) => {
+    preview = provider.provideTextDocumentContent();
+    return {
+      dispose() {
+        disposed = true;
+      },
+    };
+  };
+  vscode.workspace.openTextDocument = () => preview;
+  vscode.window = {
+    tabGroups: { activeTabGroup: {} },
+    showTextDocument: () => {},
+    showInformationMessage: () => {},
+    withProgress: (_, run) => run({}, { onCancellationRequested: () => ({ dispose() {} }) }),
+    showQuickPick: (items, options) => {
+      if (!options.canPickMany) {
+        inspected.push(items.map((item) => item.label));
+        if (confirm === 'preview') return items[0];
+        return confirm ? items.find((item) => item.label.startsWith('发送 ')) : undefined;
+      }
+      assert.equal(items[0].picked, false);
+      assert.equal(items[1].picked, true);
+      return [items[1]];
+    },
+  };
+  t.after(() => {
+    vscode.workspace.isTrusted = true;
+  });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests.push({ url, init });
+    const content = JSON.stringify({
+      items: [
+        { id: 1, description: '新建议' },
+        { id: 2, description: '采纳说明' },
+      ],
+    });
+    return Response.json({ choices: [{ message: { content } }] });
+  });
+  await assert.rejects(analyze(context, root, entries, false), /请先配置 AI 服务/);
+  await saveAISettings(context, config);
+  assert.doesNotMatch(JSON.stringify([...settings.values()]), /TEST_KEY/);
+  vscode.workspace.isTrusted = false;
+  await assert.rejects(analyze(context, root, entries, false), /受限/);
+  vscode.workspace.isTrusted = true;
+  assert.equal((await analyze(context, root, entries, false)).size, 0);
+  confirm = 'preview';
+  assert.equal((await analyze(context, root, entries, true)).size, 0);
+  assert.match(preview, /BODY_NOT_SHARED/);
+  assert.doesNotMatch(preview, /TEST_KEY|SECRET_MARKER/);
+  assert.equal(disposed, true);
+  assert.equal(requests.length, 0);
+  confirm = true;
+  const approved = await analyze(context, root, entries, false);
+  assert.deepEqual([...approved], [['extra.ts', '采纳说明']]);
+  assert.deepEqual(inspected[0].slice(-2), [entry.id, 'extra.ts']);
+  assert.equal(requests[0].init.headers.Authorization, 'Bearer TEST_KEY');
+  assert.doesNotMatch(requests[0].init.body, /SECRET_MARKER|BODY_NOT_SHARED|link\/auth/);
+  await saveAISettings(context, { endpoint: 'http://localhost:8000/v1', model: 'other', keyAction: 'keep' });
+  await analyze(context, root, entries, true);
+  assert.equal(requests[1].url, 'http://localhost:8000/v1/chat/completions');
+  assert.equal(requests[1].init.headers.Authorization, undefined);
+  assert.match(requests[1].init.body, /BODY_NOT_SHARED/);
+  assert.doesNotMatch(requests[1].init.body, /SECRET_MARKER|link\/auth/);
+});

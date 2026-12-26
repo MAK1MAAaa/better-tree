@@ -1,0 +1,360 @@
+#overview,
+#history,
+#treeArea {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+#treeActions,
+#scan,
+.map-detail,
+.map-detail-info,
+.map-tools,
+.map-crumbs,
+.map-zoom,
+.map-title {
+  display: flex;
+  align-items: center;
+}
+#app .switch {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+#treeActions {
+  gap: 2px;
+}
+#scan {
+  justify-content: center;
+  gap: 12px;
+  font-size: 12px;
+  background: var(--subtle);
+  padding: 2px 12px;
+}
+#cancelScan {
+  color: var(--folder);
+}
+#overview {
+  border-top: 1px solid var(--line);
+}
+.map-tools {
+  padding: 7px 16px;
+  gap: 16px;
+  min-height: 45px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.map-crumbs {
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+  font: 13px var(--mono);
+  overflow: auto;
+  scrollbar-width: none;
+}
+.map-crumbs > svg {
+  color: var(--sub);
+}
+.map-crumbs button {
+  max-width: 240px;
+  flex: none;
+}
+.map-crumbs button:last-child {
+  font-weight: 650;
+}
+.map-counts {
+  color: var(--sub);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.map-zoom {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  gap: 1px;
+}
+.map-zoom button {
+  font-size: 11.5px;
+  font-weight: 550;
+  min-height: 25px;
+  padding: 4px 6px;
+}
+.map-zoom button:nth-child(2) {
+  min-width: 47px;
+}
+.map-surface {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 10px 13px;
+  background-color: color-mix(in srgb, var(--subtle) 40%, var(--paper));
+  background-image: radial-gradient(color-mix(in srgb, var(--sub) 13%, transparent) 0.7px, transparent 0.7px);
+  background-size: 14px 14px;
+}
+.map-canvas {
+  position: relative;
+  margin: auto;
+}
+.map-block {
+  position: absolute;
+  overflow: hidden;
+  --tone: color-mix(in srgb, var(--hue) 78%, #101728);
+  --tint: color-mix(in srgb, var(--hue) 10%, var(--paper));
+  --edge: color-mix(in srgb, var(--hue) 34%, var(--paper));
+  color: var(--tone);
+  border: 1px solid var(--edge);
+  background: var(--tint);
+  border-radius: 10px;
+}
+.vscode-dark .map-block,
+.vscode-high-contrast .map-block {
+  --tone: color-mix(in srgb, var(--hue) 50%, #f1f6ff);
+  --tint: color-mix(in srgb, var(--hue) 17%, var(--paper));
+  --edge: color-mix(in srgb, var(--hue) 52%, var(--paper));
+}
+.map-block.inner {
+  background: color-mix(in srgb, var(--hue) 5%, var(--paper));
+  border-color: color-mix(in srgb, var(--hue) 22%, var(--paper));
+  border-radius: 6px;
+}
+.map-label {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  padding: 3px 10px;
+  text-align: left;
+  font-size: 13.5px;
+}
+.map-title {
+  gap: 6px;
+  min-width: 0;
+}
+.map-title strong {
+  font-family: var(--mono);
+  font-weight: 650;
+}
+.inner > .map-label {
+  padding-inline: 6px;
+  min-height: 0;
+  font-size: 12px;
+}
+.map-number {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+.map-note {
+  font-size: 12px;
+  color: color-mix(in srgb, var(--tone) 72%, var(--ink));
+}
+button.map-label:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--hue) 9%, transparent);
+}
+.map-inside {
+  position: absolute;
+}
+.map-files {
+  height: 100%;
+  padding: 2px;
+  border-radius: 5px;
+  overflow: hidden;
+  display: grid;
+  gap: 1px;
+  background: color-mix(in srgb, var(--hue) 14%, var(--paper));
+}
+.map-file {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 2px 7px;
+  background: color-mix(in srgb, var(--hue) 2%, var(--paper));
+  border: 0;
+  border-radius: 2px;
+  color: color-mix(in srgb, var(--ink) 82%, var(--tone));
+  font: 12px/1.45 var(--mono);
+  overflow: hidden;
+}
+.map-file:hover:not(:disabled),
+.map-selected {
+  background: color-mix(in srgb, var(--hue) 14%, var(--paper));
+  box-shadow: inset 0 0 0 1px var(--hue);
+}
+.map-glyph {
+  color: var(--tone);
+}
+.map-glyph.code,
+.map-glyph.react {
+  color: color-mix(in srgb, #348ad9 78%, var(--ink));
+}
+.map-glyph.json {
+  color: color-mix(in srgb, #c78924 83%, var(--ink));
+}
+.map-glyph.doc {
+  color: color-mix(in srgb, #1d9484 78%, var(--ink));
+}
+.map-mark {
+  margin-left: auto;
+  font-weight: 750;
+}
+.map-label > .map-mark {
+  position: absolute;
+  right: 35px;
+  top: 4px;
+}
+.map-rest,
+.map-empty,
+.map-summary {
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  color: inherit;
+}
+.map-summary {
+  padding: 0;
+}
+.map-files .map-rest {
+  background: var(--tint);
+}
+.map-selected:focus-visible {
+  outline-color: var(--hue);
+}
+.map-detail {
+  padding: 8px 15px;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  min-height: 45px;
+}
+.map-detail-info {
+  gap: 10px;
+  font-size: 12px;
+  min-width: 0;
+  flex: 1;
+}
+.map-detail-info strong {
+  font: 600 12px/1.6 var(--mono);
+  max-width: 55%;
+}
+.map-detail-info span {
+  color: var(--sub);
+}
+.map-go {
+  color: var(--folder);
+  font-size: 12px;
+}
+@media (max-width: 980px) {
+  .tools .switch {
+    margin-right: 4px;
+  }
+  .tools .switch button {
+    padding-inline: 6px;
+  }
+  #treeActions .optional,
+  #expandAll span {
+    display: none;
+  }
+}
+@media (max-width: 800px) {
+  .tools .switch i {
+    display: none;
+  }
+  .map-tools {
+    gap: 5px;
+    padding-inline: 9px;
+  }
+  .map-detail-info {
+    flex-wrap: wrap;
+    gap: 3px 7px;
+  }
+  .map-detail-info strong {
+    max-width: 85%;
+  }
+  .map-detail-info span {
+    flex-basis: 100%;
+  }
+  .map-go {
+    font-size: 0;
+    gap: 0;
+  }
+}
+@media (max-width: 520px) {
+  .map-tools {
+    flex-wrap: wrap;
+    min-height: 34px;
+  }
+  .map-counts {
+    order: 3;
+    flex-basis: 100%;
+    padding-left: 5px;
+  }
+  .tools .switch {
+    width: 100%;
+    justify-content: space-around;
+  }
+  .tools .search {
+    flex: 1;
+    order: 0;
+  }
+  .tools {
+    row-gap: 5px;
+  }
+  .map-detail {
+    padding-inline: 9px;
+  }
+  .map-file {
+    font-size: 11.5px;
+    padding-inline: 4px;
+    gap: 4px;
+  }
+  #treeActions {
+    gap: 0;
+  }
+}
+.map-rich .map-file {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-content: center;
+  text-align: left;
+  gap: 4px 8px;
+  padding-inline: 14px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.map-rich .map-mark {
+  position: absolute;
+  right: 8px;
+  top: 6px;
+}
+.map-rich .map-file {
+  position: relative;
+}
+.map-file-note {
+  grid-column: 2;
+  font:
+    400 12px/1.5 var(--vscode-font-family, system-ui),
+    sans-serif;
+  white-space: normal;
+  color: var(--sub);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.map-file-note:empty {
+  display: none;
+}

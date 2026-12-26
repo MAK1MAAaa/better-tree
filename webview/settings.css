@@ -1,0 +1,361 @@
+#preferences {
+  --edge: color-mix(in srgb, var(--ink) 16%, var(--paper));
+  --control: color-mix(in srgb, var(--ink) 4%, var(--paper));
+  --tint: color-mix(in srgb, var(--folder) 11%, var(--paper));
+  --space: 26px;
+  width: min(610px, 95vw);
+  max-width: 96vw;
+  max-height: min(92vh, 850px);
+  padding: 0;
+  overflow: hidden;
+  background: var(--paper);
+  border: 1px solid var(--vscode-contrastBorder, var(--edge));
+  box-shadow: 0 22px 70px #0003, 0 3px 10px #0001;
+  border-radius: 13px;
+}
+#preferences[open] {
+  display: flex;
+  flex-direction: column;
+}
+#preferences::backdrop {
+  background: rgb(8 14 26 / 40%);
+  backdrop-filter: blur(3px);
+}
+#preferences :is(.pref-top, h2, .pref-line, .pref-tabs, .pref-switch, .pref-actions, .pref-input-row,
+  .pref-origin, .pref-lock, #prefDiscard, #prefRules, #prefRules > span) {
+  display: flex;
+  align-items: center;
+}
+#preferences :is(.pref-top, .pref-tabs, .pref-actions, #prefDiscard) {
+  padding-inline: var(--space);
+  flex: none;
+}
+#preferences .pref-top {
+  justify-content: space-between;
+  padding-top: 19px;
+  padding-bottom: 10px;
+}
+#prefTitle {
+  gap: 10px;
+  color: var(--bold);
+  font-size: 17px;
+  letter-spacing: -0.25px;
+}
+#prefTitle i {
+  color: var(--folder);
+  background: var(--tint);
+  width: 29px;
+  height: 29px;
+  border-radius: 8px;
+}
+#prefTitle svg {
+  width: 18px;
+  height: 18px;
+}
+#prefClose {
+  color: var(--sub);
+  margin-right: -6px;
+}
+#preferences .pref-tabs {
+  gap: 23px;
+  border-bottom: 1px solid var(--line);
+}
+#preferences .pref-tabs button {
+  color: var(--sub);
+  font-size: 13.5px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 9px 2px 10px;
+  border-radius: 0;
+  gap: 7px;
+  background: none;
+}
+#preferences .pref-tabs button:hover,
+#preferences .pref-tabs button[aria-pressed='true'] {
+  color: var(--folder);
+}
+#preferences .pref-tabs [aria-pressed='true'] {
+  font-weight: 600;
+  border-bottom-color: var(--folder);
+}
+.pref-body {
+  padding: 21px var(--space) 25px;
+  min-height: 0;
+  overscroll-behavior: contain;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+#prefLoading {
+  color: var(--sub);
+  padding-block: 64px;
+  text-align: center;
+}
+#preferences section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+}
+.pref-line {
+  gap: 9px;
+  flex-wrap: wrap;
+  min-height: 24px;
+}
+#preferences :is(strong, label) {
+  font-size: 13px;
+  color: var(--bold);
+  font-weight: 600;
+}
+.pref-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+}
+.pref-origin,
+.pref-field label span,
+.pref-lock {
+  color: var(--sub);
+  font-size: 12px;
+  font-weight: 400;
+}
+.pref-field label span {
+  margin-left: 4px;
+}
+.pref-origin {
+  gap: 4px;
+  margin-left: auto;
+}
+#ruleCount {
+  display: inline-block;
+  min-width: 22px;
+  padding: 0 6px;
+  text-align: center;
+  background: var(--control);
+  border-radius: 9px;
+  font-variant-numeric: tabular-nums;
+}
+#preferences .pref-reset,
+#clearKey {
+  font-size: 12px;
+  color: var(--folder);
+  padding: 1px 4px;
+  gap: 4px;
+  min-height: 22px;
+}
+.pref-reset svg {
+  width: 13px;
+  height: 13px;
+}
+#preferences .pref-switch {
+  gap: 3px;
+  border-radius: 8px;
+  padding: 3px;
+  background: var(--control);
+  min-width: 0;
+  max-width: 100%;
+}
+#prefScope {
+  margin-left: auto;
+}
+#preferences .pref-switch button {
+  color: var(--sub);
+  padding: 4px 13px;
+  font-size: 12.5px;
+  min-width: 0;
+  gap: 6px;
+}
+#preferences .pref-switch button[aria-pressed='true'] {
+  background: var(--paper);
+  box-shadow: 0 1px 3px #0001;
+  border-color: var(--edge);
+  color: var(--folder);
+  font-weight: 600;
+}
+#prefCase button {
+  flex: 1;
+  min-height: 32px;
+}
+.rule-box,
+#preferences .pref-field > input,
+#aiOptions .pref-input-row {
+  background: var(--vscode-input-background, var(--paper));
+  color: var(--vscode-input-foreground, var(--ink));
+  border: 1px solid var(--vscode-contrastBorder, var(--edge));
+  border-radius: 8px;
+}
+#preferences input {
+  padding: 10px 12px;
+  outline: none;
+  font: 13px/1.5 var(--mono);
+  min-width: 0;
+  width: 100%;
+}
+#preferences input::placeholder {
+  font: 13px/1.5 var(--vscode-font-family, system-ui);
+  color: var(--vscode-input-placeholderForeground, var(--sub));
+}
+#preferences :is(.pref-field > input, .rule-box, #aiOptions .pref-input-row):focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 13%, transparent);
+}
+#prefRules {
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 13px;
+  max-height: 190px;
+  overflow: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--line);
+}
+#prefRules:empty {
+  display: none;
+}
+#prefRules > span {
+  gap: 3px;
+  padding: 2px 3px 2px 9px;
+  max-width: 100%;
+  background: var(--tint);
+  color: var(--ink);
+  border-radius: 6px;
+}
+#preferences code {
+  font: 12.5px/1.6 var(--mono);
+  overflow-wrap: anywhere;
+}
+#prefRules button {
+  min-height: 21px;
+  width: 21px;
+  padding: 0;
+  color: var(--folder);
+}
+#prefRules button:hover {
+  color: var(--error);
+  background: var(--paper);
+}
+#prefRules svg {
+  width: 13px;
+  height: 13px;
+}
+.pref-input-row {
+  padding-right: 6px;
+}
+#preferences .pref-input-row input {
+  color: inherit;
+  flex: 1;
+  background: transparent;
+  border: 0;
+}
+#prefAdd {
+  color: var(--folder);
+  font-weight: 550;
+}
+#preferences .pref-lock {
+  flex-wrap: wrap;
+  gap: 5px 9px;
+}
+#preferences .pref-lock code {
+  font-size: 11.5px;
+}
+.pref-lock svg,
+.pref-origin svg {
+  width: 14px;
+  height: 14px;
+}
+#aiOptions .pref-input-row {
+  padding-left: 12px;
+}
+#aiOptions .pref-input-row i {
+  color: var(--sub);
+}
+#keyState.stored {
+  color: var(--green);
+}
+#prefError {
+  padding: 0 var(--space) 13px;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 20vh;
+  color: var(--error);
+}
+.pref-actions,
+#prefDiscard {
+  border-top: 1px solid var(--line);
+  background: var(--subtle);
+  gap: 9px;
+  padding-block: 15px;
+}
+#preferences :is(.pref-actions, #prefDiscard) button {
+  min-height: 33px;
+  padding-inline: 15px;
+  border-radius: 6px;
+}
+#preferences #prefReset {
+  margin-left: -6px;
+  padding: 2px 6px;
+  color: var(--sub);
+}
+#prefCancel, #prefStay {
+  border-color: var(--edge);
+}
+#prefDiscard strong {
+  margin-right: auto;
+}
+#prefLeave {
+  color: var(--error);
+  border-color: currentColor;
+}
+@media (max-width: 535px) {
+  #preferences {
+    --space: 16px;
+  }
+  #preferences .pref-top {
+    padding-block: 12px 6px;
+  }
+  .pref-body {
+    padding-block: 15px;
+  }
+  #preferences section {
+    gap: 15px;
+  }
+  #preferences #prefScope button {
+    padding-inline: 7px;
+  }
+  #preferences #prefCase button {
+    padding-inline: 2px;
+    font-size: 12px;
+  }
+  #preferences :is(.pref-actions, #prefDiscard) button {
+    padding-inline: 9px;
+  }
+  #prefDiscard {
+    flex-wrap: wrap;
+  }
+  #prefDiscard strong {
+    width: 100%;
+  }
+  #preferences .pref-lock {
+    gap: 4px 6px;
+  }
+}
+@media (max-width: 385px) {
+  #preferences #prefScope svg, #prefReset i {
+    display: none;
+  }
+  #preferences {
+    --space: 12px;
+    width: 97vw;
+  }
+  .pref-actions {
+    gap: 5px;
+  }
+  #prefTitle {
+    font-size: 15px;
+  }
+}
+@media (max-height: 400px) {
+  #preferences .pref-top {
+    display: none;
+  }
+  #preferences .pref-actions, #prefDiscard {
+    padding-block: 6px;
+  }
+}

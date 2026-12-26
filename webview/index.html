@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src __SOURCE__ 'unsafe-inline'; script-src 'nonce-__NONCE__';"
+    />
+    <title>Better Tree</title>
+    <link rel="stylesheet" href="__CSS__" />
+    <link rel="stylesheet" href="__MAPCSS__" />
+    <link rel="stylesheet" href="__GITCSS__" />
+    <link rel="stylesheet" href="__SETTINGS_CSS__" />
+  </head>
+  <body>
+    <div id="app">
+      <header>
+        <div class="brand">
+          <svg viewBox="0 0 26 26" width="26" height="26" fill="none" aria-hidden="true">
+            <rect width="26" height="26" rx="7" fill="var(--accent)" />
+            <path d="M7 7v10q0 2 2 2h7M7 9h9" stroke="var(--on)" stroke-width="1.8" />
+            <circle cx="7" cy="7" r="2.1" fill="var(--on)" />
+            <path
+              d="M15 6h5v5h-5zM15 16h5v5h-5z"
+              fill="var(--on)"
+              stroke="var(--on)"
+              stroke-linejoin="round"
+            /></svg
+          >Better Tree
+        </div>
+        <span class="bar"></span>
+        <button id="root" class="root" title="工作区根目录" aria-label="选择工作区">
+          <span id="project">…</span><i data-icon="down"></i>
+        </button>
+        <div class="grow"></div>
+        <button data-cmd="refresh" title="刷新目录" aria-label="刷新目录"><i data-icon="refresh"></i></button>
+        <button id="settings" title="Better Tree 设置" aria-label="Better Tree 设置" aria-haspopup="dialog"><i data-icon="settings"></i></button>
+        <button class="primary" id="export"><i data-icon="out"></i>导出<i data-icon="down"></i></button>
+      </header>
+      <div class="tools">
+        <div class="switch" aria-label="视图">
+          <button id="mapTab" aria-pressed="true"><i data-icon="map"></i>项目总览</button>
+          <button id="single" aria-pressed="false"><i data-icon="list"></i>单树标注</button>
+          <button id="dual" aria-pressed="false"><i data-icon="split"></i>双树对照</button>
+          <button id="historyTab" aria-pressed="false"><i data-icon="history"></i>提交历史</button>
+        </div>
+        <label class="search"
+          ><i data-icon="search"></i
+          ><input
+            id="query"
+            type="search"
+            autocomplete="off"
+            placeholder="搜索文件、路径或说明"
+            aria-label="搜索文件、路径或说明"
+        /></label>
+        <div class="grow"></div>
+        <button id="expandAll" title="在目录树中展开全部" aria-label="全部展开">
+          <i data-icon="expand"></i><span>全部展开</span>
+        </button>
+        <div id="treeActions">
+          <button data-cmd="new" title="新建目录" aria-label="新建目录">
+            <i data-icon="new"></i><span class="optional">新建目录</span>
+          </button>
+          <button data-cmd="collapse" title="折叠全部" aria-label="折叠全部">
+            <i data-icon="collapse"></i>
+          </button>
+          <span class="bar"></span>
+          <button id="undo" data-cmd="undo" disabled title="撤销" aria-label="撤销">
+            <i data-icon="undo"></i>
+          </button>
+          <button id="redo" data-cmd="redo" disabled title="重做" aria-label="重做">
+            <i data-icon="redo"></i>
+          </button>
+          <button id="more" title="更多操作" aria-label="更多操作"><i data-icon="more"></i></button>
+        </div>
+      </div>
+      <div id="warning" role="alert" hidden></div>
+      <div id="scan" hidden>正在读取完整目录<button id="cancelScan">取消</button></div>
+      <section id="overview" aria-label="项目结构地图"></section>
+      <section id="history" aria-label="Git 提交历史" hidden></section>
+      <div id="treeArea" hidden>
+        <main id="trees"></main>
+        <div id="tray" hidden></div>
+        <footer>
+          <button id="rootDrop" title="移到根目录"><i data-icon="home"></i><span>根目录</span></button>
+          <span id="status"></span>
+          <div class="grow"></div>
+          <button id="batch" hidden><i data-icon="move"></i>移动</button>
+          <button id="ai" title="分析选中项"><i data-icon="spark"></i>AI 说明<i data-icon="down"></i></button>
+          <button id="conflicts" hidden></button>
+          <button id="changes"><i data-icon="branch"></i><span id="count">0 项变更</span></button>
+        </footer>
+      </div>
+    </div>
+    <div id="empty" hidden>
+      <i data-icon="folder"></i><button class="primary" data-cmd="openFolder">打开文件夹</button>
+      <button id="emptySettings"><i data-icon="settings"></i>Better Tree 设置</button>
+    </div>
+    <div id="menu" role="menu" hidden></div>
+    <div id="notice" role="status" hidden></div>
+    <dialog id="dialog" aria-labelledby="heading">
+      <form id="form">
+        <section class="dialogtop">
+          <h2 id="heading"></h2>
+          <button id="close" type="button" aria-label="关闭"><i data-icon="close"></i></button>
+        </section>
+        <div id="fields"></div>
+        <div id="problem" role="alert" hidden></div>
+        <div id="buttons"></div>
+      </form>
+    </dialog>
+    <dialog id="preferences" aria-labelledby="prefTitle">
+      <div class="pref-top">
+        <h2 id="prefTitle"><i data-icon="settings"></i>Better Tree 设置</h2>
+        <button id="prefClose" aria-label="关闭设置"><i data-icon="close"></i></button>
+      </div>
+      <div class="pref-tabs" aria-label="设置分类">
+        <button id="prefDirectory" aria-pressed="true"><i data-icon="folder"></i>目录与路径</button>
+        <button id="prefAI" aria-pressed="false"><i data-icon="spark"></i>AI 服务</button>
+      </div>
+      <div class="pref-body">
+        <div id="prefLoading" role="status">正在读取设置…</div>
+        <section id="directoryOptions" hidden>
+          <div class="pref-line">
+            <strong>设置范围</strong>
+            <div id="prefScope" class="pref-switch" role="group" aria-label="设置范围"></div>
+          </div>
+          <div class="pref-field">
+            <div class="pref-line">
+              <label for="prefRule">排除规则 <span id="ruleCount"></span></label>
+              <span class="pref-origin" id="ruleOrigin"></span>
+              <button class="pref-reset" id="resetRules" title="重置排除规则"><i data-icon="undo"></i>重置</button>
+            </div>
+            <div class="rule-box">
+              <div id="prefRules"></div>
+              <div class="pref-input-row">
+                <input id="prefRule" placeholder="名称或路径，如 *.log" title="例如 dist、*.log 或 src/**/generated" autocomplete="off" spellcheck="false" />
+                <button id="prefAdd" disabled><i data-icon="plus"></i>添加</button>
+              </div>
+            </div>
+            <div class="pref-lock"><i data-icon="lock"></i>始终排除 <code>.git</code><code>node_modules</code><code>.better-tree.json</code></div>
+          </div>
+          <div class="pref-field">
+            <div class="pref-line">
+              <strong>路径大小写</strong>
+              <span class="pref-origin" id="caseOrigin"></span>
+              <button class="pref-reset" id="resetCase" title="重置路径大小写"><i data-icon="undo"></i>重置</button>
+            </div>
+            <div id="prefCase" class="pref-switch" role="group" aria-label="路径大小写">
+              <button data-mode="auto">自动</button>
+              <button data-mode="yes">区分大小写</button>
+              <button data-mode="no">忽略大小写</button>
+            </div>
+          </div>
+        </section>
+        <section id="aiOptions" hidden>
+          <div class="pref-line">
+            <strong>OpenAI 兼容接口</strong>
+            <span class="pref-origin"><i data-icon="user"></i>用户</span>
+          </div>
+          <div class="pref-field">
+            <label for="prefEndpoint">服务地址 <span>Base URL</span></label>
+            <input id="prefEndpoint" type="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/v1" />
+          </div>
+          <div class="pref-field">
+            <label for="prefModel">模型名称</label>
+            <input id="prefModel" autocomplete="off" spellcheck="false" placeholder="输入模型 ID" />
+          </div>
+          <div class="pref-field">
+            <div class="pref-line">
+              <label for="prefKey">API Key</label>
+              <span class="pref-origin" id="keyState"></span>
+              <button id="clearKey" hidden></button>
+            </div>
+            <div class="pref-input-row">
+              <i data-icon="lock"></i>
+              <input id="prefKey" type="password" autocomplete="new-password" spellcheck="false" />
+            </div>
+          </div>
+        </section>
+      </div>
+      <div id="prefError" role="alert" hidden></div>
+      <div class="pref-actions">
+        <button id="prefReset"><i data-icon="undo"></i><span>恢复默认</span></button>
+        <div class="grow"></div>
+        <button id="prefCancel">取消</button>
+        <button id="prefSave" class="primary" disabled>保存更改</button>
+      </div>
+      <div id="prefDiscard" role="alert" hidden>
+        <strong>放弃未保存的更改？</strong>
+        <button id="prefStay">继续编辑</button>
+        <button id="prefLeave">放弃更改</button>
+      </div>
+    </dialog>
+    <script nonce="__NONCE__" src="__SETTINGS_JS__"></script>
+    <script nonce="__NONCE__" src="__MAPJS__"></script>
+    <script nonce="__NONCE__" src="__GITJS__"></script>
+    <script nonce="__NONCE__" src="__JS__"></script>
+  </body>
+</html>

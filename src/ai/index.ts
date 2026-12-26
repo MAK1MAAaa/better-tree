@@ -1,0 +1,213 @@
+import { randomUUID } from 'node:crypto';
+import * as vscode from 'vscode';
+import type { Entry } from '../types';
+import { normalizeEndpoint, requestCompletion } from './client';
+import {
+  allowedPath,
+  analysisItem,
+  AnalysisItem,
+  buildRequest,
+  maxEntries,
+  maxFileBytes,
+  parseSuggestions,
+} from './content';
+
+interface Settings {
+  endpoint: string;
+  model: string;
+}
+
+const settingsKey = 'betterTree.ai';
+const secretKey = (endpoint: string) => 'betterTree.apiKey:' + endpoint;
+
+export function isAIConfigured(context: vscode.ExtensionContext): boolean {
+  return !!context.globalState.get<Settings>(settingsKey);
+}
+
+export async function readAISettings(context: vscode.ExtensionContext) {
+  const { endpoint = '', model = '' } = context.globalState.get<Settings>(settingsKey) ?? {};
+  try {
+    const hasKey = !!endpoint && !!(await context.secrets.get(secretKey(endpoint)));
+    return { endpoint, model, hasKey };
+  } catch {
+    throw new Error('无法读取密钥状态，请检查系统密钥存储。');
+  }
+}
+
+export async function saveAISettings(context: vscode.ExtensionContext, input: unknown): Promise<void> {
+  if (!input || typeof input !== 'object') throw new Error('AI 设置无效。');
+  const { endpoint: address, model: name, keyAction, key = '' } = input as Record<string, unknown>;
+  if (typeof address !== 'string') throw new Error('请输入服务地址。');
+  const endpoint = normalizeEndpoint(address);
+  if (typeof name !== 'string' || !name.trim() || /[\r\n]/.test(name))
+    throw new Error('请输入有效的模型名称。');
+  const model = name.trim();
+  const previous = context.globalState.get<Settings>(settingsKey);
+  if (keyAction !== 'keep' && keyAction !== 'replace' && keyAction !== 'clear')
+    throw new Error('密钥操作无效。');
+  if (keyAction === 'clear' && previous?.endpoint !== endpoint)
+    throw new Error('服务地址已改变，无法清除此地址的密钥。');
+  if (typeof key !== 'string' || (keyAction !== 'replace' && key !== ''))
+    throw new Error('请检查 API Key 内容和密钥操作。');
+  if (keyAction === 'replace' && (!key.trim() || /[\r\n]/.test(key)))
+    throw new Error('API Key 不能为空或包含换行。');
+
+  const id = secretKey(endpoint);
+  const changed = keyAction !== 'keep';
+  let original: string | undefined;
+  if (changed) {
+    try {
+      original = await context.secrets.get(id);
+      if (keyAction === 'replace') await context.secrets.store(id, key.trim());
+      else await context.secrets.delete(id);
+    } catch {
+      throw new Error('无法更新 API Key，请检查系统密钥存储。');
+    }
+  }
+  if (previous?.endpoint === endpoint && previous.model === model) return;
+  try {
+    await context.globalState.update(settingsKey, { endpoint, model });
+  } catch {
+    // SecretStorage and globalState cannot participate in a single transaction.
+    if (changed) {
+      try {
+        if (original === undefined) await context.secrets.delete(id);
+        else await context.secrets.store(id, original);
+      } catch {
+        throw new Error('AI 设置保存失败，密钥未能还原，请重新核对。');
+      }
+    }
+    throw new Error('保存 AI 设置失败，请重试。');
+  }
+}
+
+async function collectItem(root: vscode.Uri, entry: Entry, deep: boolean): Promise<AnalysisItem | undefined> {
+  if (entry.kind === 'link' || entry.error || !allowedPath(entry.id)) return;
+  let uri = root;
+  // Check every ancestor as well: an expanded directory could have been replaced by a link.
+  const parts = entry.id.split('/');
+  for (const [index, component] of parts.entries()) {
+    uri = vscode.Uri.joinPath(uri, component);
+    const stat = await vscode.workspace.fs.stat(uri);
+    const isFile = index === parts.length - 1 && entry.kind === 'file';
+    if (stat.type !== (isFile ? vscode.FileType.File : vscode.FileType.Directory)) return;
+    if (isFile && stat.size > maxFileBytes) return;
+  }
+  const data = entry.kind === 'file' ? await vscode.workspace.fs.readFile(uri) : undefined;
+  return analysisItem(entry, deep, data);
+}
+
+async function confirmRequest(
+  settings: Settings,
+  items: AnalysisItem[],
+  body: string,
+  deep: boolean,
+  skipped: number
+): Promise<boolean> {
+  const title =
+    (deep ? '深度分析 · 含完整源码' : '摘要分析') + ' · ' + settings.endpoint + ' · ' + settings.model;
+  const count =
+    items.length + ' 项' + (skipped ? '，已跳过 ' + skipped + ' 项（敏感、不可读、链接或超限）' : '');
+  const send = { label: '发送 ' + items.length + ' 项', detail: title };
+  const choice = await vscode.window.showQuickPick(
+    [
+      { label: '查看完整请求内容', detail: count },
+      send,
+      { label: '发送清单', kind: vscode.QuickPickItemKind.Separator },
+      ...items.map((item) => ({
+        label: item.path,
+        description: item.kind === 'directory' ? '目录' : '文件',
+      })),
+    ],
+    { title, placeHolder: '选择发送或查看内容，Esc 取消', ignoreFocusOut: true }
+  );
+  if (!choice) return false;
+  if (choice === send) return true;
+  // A read-only provider avoids creating a dirty untitled document containing user code.
+  const scheme = 'better-tree-request-' + randomUUID();
+  const uri = vscode.Uri.parse(scheme + ':/request.json');
+  const provider = vscode.workspace.registerTextDocumentContentProvider(scheme, {
+    provideTextDocumentContent: () => JSON.stringify(JSON.parse(body), null, 2),
+  });
+  try {
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: true });
+    const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    const answer = await vscode.window.showInformationMessage(title + ' · ' + count, '确认发送', '取消');
+    if (tab?.input instanceof vscode.TabInputText && tab.input.uri.toString() === uri.toString()) {
+      await vscode.window.tabGroups.close(tab, true).then(undefined, () => {});
+    }
+    return answer === '确认发送';
+  } finally {
+    provider.dispose();
+  }
+}
+
+function checkTrust(): void {
+  if (!vscode.workspace.isTrusted) throw new Error('受限工作区中无法发送 AI 请求。');
+}
+
+export async function analyze(
+  context: vscode.ExtensionContext,
+  root: vscode.Uri,
+  entries: Entry[],
+  deep: boolean
+): Promise<Map<string, string>> {
+  checkTrust();
+  if (!entries.length || entries.length > maxEntries)
+    throw new Error('每次请选择 1 至 ' + maxEntries + ' 项（含目录及后代）。');
+  const settings = context.globalState.get<Settings>(settingsKey);
+  if (!settings) throw new Error('请先配置 AI 服务。');
+  const { endpoint } = settings;
+  const items: AnalysisItem[] = [];
+  for (const entry of entries) {
+    const item = await collectItem(root, entry, deep).catch(() => undefined);
+    if (item) items.push(item);
+  }
+  if (!items.length) throw new Error('未找到可发送的项目，已跳过敏感、不可读、过大、二进制文件和符号链接。');
+  const body = buildRequest(settings.model, items);
+  if (!(await confirmRequest(settings, items, body, deep, entries.length - items.length))) return new Map();
+  const key = await context.secrets.get(secretKey(endpoint));
+  checkTrust();
+  const content = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: 'Better Tree 正在生成说明',
+      cancellable: true,
+    },
+    async (_, token) => {
+      const abort = new AbortController();
+      const subscription = token.onCancellationRequested(() => abort.abort());
+      try {
+        return await requestCompletion(endpoint, key, body, abort.signal);
+      } catch (error) {
+        if (token.isCancellationRequested) return undefined;
+        throw error;
+      } finally {
+        subscription.dispose();
+      }
+    }
+  );
+  if (!content) return new Map();
+  const suggestions = parseSuggestions(content, items);
+  const choices = items.flatMap((item) => {
+    const next = suggestions.get(item.path);
+    return next
+      ? [
+          {
+            label: item.path,
+            description: item.description ? '原说明 · ' + item.description : '',
+            detail: next,
+            picked: !item.description,
+          },
+        ]
+      : [];
+  });
+  const accepted = await vscode.window.showQuickPick(choices, {
+    title: '审阅 AI 说明 · 已生成 ' + choices.length + ' / ' + items.length + ' 项',
+    placeHolder: '勾选要保存的说明，未勾选的项目保持原样',
+    canPickMany: true,
+    ignoreFocusOut: true,
+  });
+  checkTrust();
+  return new Map((accepted ?? []).map((item) => [item.label, item.detail]));
+}
