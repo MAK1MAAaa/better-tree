@@ -6,6 +6,20 @@ const { readDescriptions, saveDescriptions } = loadWithVSCode('../out/descriptio
 const filename = '.better-tree.json';
 const updates = (input) => new Map(Object.entries(input));
 
+test('共享说明按路径稳定排序，数字、中文和特殊字符不受添加顺序影响', async (t) => {
+  const keys = ['目录/a', '2', '10', 'src/z.ts', 'src/a.ts', 'a"b', '__proto__', 'A'];
+  const values = keys.map((key) => [key, '说明\n' + key]);
+  const first = await fixture(t, {});
+  const second = await fixture(t, {});
+  await saveDescriptions(first, new Map(), new Map(values));
+  await saveDescriptions(second, new Map(), new Map(values.slice().reverse()));
+  const source = await fs.readFile(first.fsPath + '/' + filename, 'utf8');
+  assert.equal(await fs.readFile(second.fsPath + '/' + filename, 'utf8'), source);
+  const paths = source.trim().split('\n').slice(1, -1);
+  assert.deepEqual(paths.map((line) => Object.keys(JSON.parse('{' + line.replace(/,$/, '') + '}'))[0]), keys.sort());
+  assert.deepEqual(await readDescriptions(first), new Map(values));
+});
+
 test('首次读取不创建文件，保存、读取及清除使用真实路径', async (t) => {
   const dir = await fixture(t, { 'src/登录.ts': '', 'a.ts': '' });
   const base = await readDescriptions(dir);
