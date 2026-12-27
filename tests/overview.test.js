@@ -81,3 +81,18 @@ test('万项模型按名称自然排序，完整统计未展开的深层文件',
   assert.equal(root.dirs[0].files[11].name, 'file11.ts');
   assert.equal(model(rows, 'file1234.ts').root.fileCount, 1);
 });
+
+test('反复检索复用完整索引，保留文件排序和独立目录计数', () => {
+  const { filterModel } = require('../webview/overview');
+  const rows = project(sample, [{ type: 'rename', id: 'src/login', name: 'auth' }], true);
+  const full = model(rows);
+  const one = filterModel(full, 'form.ts');
+  assert.equal(one.root.fileCount, 1);
+  assert.equal(one.root.dirCount, 2);
+  assert.equal(one.nodes.get('src/login').path, 'src/auth');
+  assert.equal(filterModel(full, 'login/form').root.fileCount, 1);
+  assert.equal(filterModel(full, 'src').root.fileCount, 2);
+  assert.equal(filterModel(full, ''), full);
+  assert.equal(full.root.fileCount, 3);
+  assert.equal(full.root.dirCount, 3);
+});

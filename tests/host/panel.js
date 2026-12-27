@@ -30,6 +30,77 @@ exports.createPanel = function createPanel(extension) {
     });
   }
   return {
+    async refactor(folder, review, token) {
+      const ready = receive('ready');
+      const page = html(extension, panel.webview);
+      const nonce = page.match(/<script nonce="([^"]+)"/)[1];
+      const driver = `<script nonce="${nonce}">
+        window.addEventListener('message', ({ data }) => {
+          if (data.type !== 'state') return;
+          const $ = (s) => document.querySelector(s);
+          if (!data.generated) {
+            $('.row[data-id="src/components"]').click();
+            $('.row[data-id="src/hooks"]').dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+            $('#export').click();
+            [...document.querySelectorAll('#menu button')].find((b) => b.textContent.includes('选中子树')).click();
+            $('#dialog').close();
+            $('#plan').click();
+            $('#dialog textarea').value = '把登录界面和会话放在一起';
+            $('#buttons .primary').click();
+          } else {
+            if ($('#dual').getAttribute('aria-pressed') !== 'true' ||
+                !$('#impactAll').textContent.includes('影响 2 个文件') || !$('.plan-reason') ||
+                $('.row[data-id="empty"]') || !$('.row[data-id="src/features"]')) return;
+            $('#mapTab').click();
+            $('.map-impact').click();
+            if ($('#dual').getAttribute('aria-pressed') !== 'true' || $('#clearImpact').hidden) return;
+            $('#clearImpact').click();
+            $('#single').click();
+            if (!$('.row[data-id="src"] .impact-badge') || !$('.row[data-id="empty"]')) return;
+            $('#undo').click();
+          }
+        });
+      </script>`;
+      panel.webview.html = page.replace('</body>', driver + '</body>');
+      await ready;
+      const root = folder.uri.toString();
+      const state = () => ({
+        type: 'state', ...review.snapshot(), trusted: true, root, roots: [{ key: root, name: folder.name }],
+      });
+      const submitted = Promise.all([receive('export'), receive('plan')]);
+      await panel.webview.postMessage({ ...state(), view: 'single' });
+      const [exported, planned] = await submitted;
+      assert.deepEqual(exported.options.selected, ['src/components', 'src/hooks']);
+      assert.equal(exported.options.mode, 'subtree');
+      const md = await review.output(exported.options, token);
+      assert.match(md, /LoginForm\.tsx/);
+      assert.match(md, /useAuth\.ts/);
+      assert.doesNotMatch(md, /profile|features/);
+      assert.deepEqual(planned.ids, exported.options.selected);
+      assert.equal(planned.goal, '把登录界面和会话放在一起');
+      assert.equal(planned.draftId, review.currentDraft);
+      const { signal } = new AbortController();
+      const input = await review.planInput(planned.ids, signal);
+      const ids = input.entries.filter((e) => e.kind === 'file').map((e) => e.id);
+      assert.equal(ids.length, 2);
+      const plan = {
+        summary: '登录功能集中到认证模块',
+        reasons: ids.map((id) => ({ id, reason: '统一维护登录功能' })),
+        actions: [
+          { type: 'create', id: '/test', parent: 'src/features', name: 'auth' },
+          { type: 'move', ids, parent: '/test' },
+        ],
+      };
+      await review.applyPlan(input, plan, planned.goal, signal);
+      const undo = receive('undo');
+      await panel.webview.postMessage({ ...state(), view: 'dual', generated: true });
+      await undo;
+      await review.history('undo');
+      assert.ok(!review.snapshot().rows.some((r) => r.change));
+      await review.history('redo');
+      assert.equal(review.snapshot().rows.filter((r) => r.change).length, 3);
+      await review.history('reset');
+    },
     async confirmMigration(snapshot, folder) {
       const ready = receive('ready');
       const page = html(extension, panel.webview);

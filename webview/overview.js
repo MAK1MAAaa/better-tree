@@ -12,17 +12,7 @@
         nodes.set(row.id, { ...row, dirs: [], files: [], fileCount: 0, dirCount: 0 });
       else nodes.set(row.id, row);
     }
-    const needle = query.trim().toLowerCase();
-    const visible = new Set();
-    if (needle) {
-      for (const row of rows) {
-        if (![row.path, row.description, row.id].some((s) => s?.toLowerCase().includes(needle))) continue;
-        for (let node = row; node?.id && !visible.has(node.id); node = nodes.get(node.parent))
-          visible.add(node.id);
-      }
-    }
     for (const row of rows) {
-      if (needle && !visible.has(row.id)) continue;
       const parent = nodes.get(row.parent);
       const node = nodes.get(row.id);
       if (node.kind === 'directory') parent.dirs.push(node);
@@ -32,18 +22,43 @@
     for (const dir of dirs) for (const child of dir.dirs) dirs.push(child);
     for (let i = dirs.length - 1; i >= 0; i--) {
       const dir = dirs[i];
-      dir.fileCount = dir.files.length;
-      dir.dirCount = dir.dirs.length;
-      dir.weight = 1.7 + dir.files.length;
-      for (const child of dir.dirs) {
-        dir.fileCount += child.fileCount;
-        dir.dirCount += child.dirCount;
-        dir.weight += child.weight;
-      }
-      dir.dirs.sort((a, b) => b.weight - a.weight || order(a.name, b.name));
+      totals(dir);
       dir.files.sort((a, b) => order(a.name, b.name));
     }
-    return { nodes, root };
+    return filterModel({ nodes, root, dirs }, query);
+  }
+
+  function totals(dir) {
+    dir.fileCount = dir.files.length;
+    dir.dirCount = dir.dirs.length;
+    dir.weight = 1.7 + dir.files.length;
+    for (const child of dir.dirs) {
+      dir.fileCount += child.fileCount;
+      dir.dirCount += child.dirCount;
+      dir.weight += child.weight;
+    }
+    dir.dirs.sort((a, b) => b.weight - a.weight || order(a.name, b.name));
+  }
+
+  // Filter already sorted file lists. Only directory weights and their relative order can change.
+  function filterModel(base, query) {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return base;
+    const nodes = new Map();
+    const matches = (node) => node.path.toLowerCase().includes(needle) ||
+      (node.path !== node.id && !node.id.startsWith('/') && node.id.toLowerCase().includes(needle)) ||
+      node.description?.toLowerCase().includes(needle);
+    for (let i = base.dirs.length - 1; i >= 0; i--) {
+      const dir = base.dirs[i];
+      const files = dir.files.filter(matches);
+      const dirs = dir.dirs.flatMap((child) => nodes.get(child.id) || []);
+      if (dir.id && !dirs.length && !files.length && !matches(dir)) continue;
+      const copy = { ...dir, files, dirs };
+      totals(copy);
+      nodes.set(dir.id, copy);
+      for (const file of files) nodes.set(file.id, file);
+    }
+    return { nodes, root: nodes.get('') };
   }
 
   // Bisect along the longer axis, leaving enough room for directory labels.
@@ -86,11 +101,11 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { model, partition };
+    module.exports = { model, filterModel, partition };
     return;
   }
 
-  window.createOverview = ({ container, icon, glyph, select, locate, open, describe }) => {
+  window.createOverview = ({ container, icon, glyph, select, selected, locate, open, describe, compare }) => {
     /** @template {keyof HTMLElementTagNameMap} T @param {T} tag */
     function make(tag, cls, text) {
       const node = document.createElement(tag);
@@ -107,6 +122,8 @@
       return b;
     }
     let data,
+      base,
+      modelRows,
       source,
       query = '',
       scope = '',
@@ -175,7 +192,7 @@
       element.dataset.node = node.id;
       element.title = [node.path, node.conflict || node.error, node.description].filter(Boolean).join('\n');
       element.setAttribute('aria-label', node.path + (node.dirs ? ' · 聚焦目录' : ''));
-      if (node.conflict || node.error || node.change) {
+      if (!node.dirs && (node.conflict || node.error || node.change)) {
         const mark = make(
           'span',
           'map-mark',
@@ -184,7 +201,7 @@
         if (node.conflict || node.error) mark.classList.add('red');
         element.append(mark);
       }
-      if (node.id === chosen) element.classList.add('map-selected');
+      if (selected.has(node.id)) element.classList.add('map-selected');
     }
     function drawFileGrid(box, files, dir, w, h) {
       const roomy = w >= 204 && h >= Math.ceil(files.length / Math.max(1, Math.floor(w / 260))) * 72;
@@ -269,11 +286,21 @@
             make('strong', 'cut', node.loose ? (dir.id ? '直属文件' : '根目录文件') : node.name)
           );
           const count = make('span', 'map-number', String(node.loose ? node.files.length : node.fileCount));
-          line.append(count);
+          const impact = !node.loose && source.impact?.folders.get(node.id);
+          if (!impact) line.append(count);
           title.append(line);
           if (hasNote) title.append(make('span', 'map-note cut', node.description));
           if (!node.loose) bind(title, node);
           box.append(title);
+          if (impact) {
+            const text = window.reviewModel.caption(impact);
+            const badge = btn('map-impact', node.path + ' · ' + text, () => compare(node.id));
+            badge.classList.toggle('danger', !!impact.conflicts.size);
+            badge.textContent = window.reviewModel.caption(impact, width < 290);
+            if (width < 135 && impact.conflicts.size) badge.textContent = '! ' + impact.conflicts.size;
+            title.style.paddingRight = Math.min(width * .55, 12 + badge.textContent.length * 10) + 'px';
+            box.append(badge);
+          }
         }
         const inset = node.loose && depth ? 0 : depth ? 4 : 7;
         const iw = width - 2 * inset - 2,
@@ -316,7 +343,7 @@
       }
       crumbs.scrollLeft = crumbs.scrollWidth;
       counts.textContent = dir.dirCount + ' 个目录 · ' + dir.fileCount + ' 个文件';
-      if (source?.rows.some((r) => r.change)) counts.textContent += ' · 预演中';
+      if (source.impact?.changes.length) counts.textContent += ' · 预演中';
       fit.textContent = Math.round(scale * 100) + '%';
       out.disabled = scale <= 0.75;
       plus.disabled = scale >= 3;
@@ -342,7 +369,11 @@
       active = true;
       source = state;
       project = state.roots.find((f) => f.key === state.root)?.name || '';
-      data = model(state.rows, needle);
+      if (modelRows !== state.rows) {
+        modelRows = state.rows;
+        base = model(modelRows);
+      }
+      data = filterModel(base, needle);
       if (reset || needle !== query || !data.nodes.get(scope)?.dirs) {
         scope = '';
         chosen = '';
@@ -356,6 +387,8 @@
     function notes(items) {
       if (!active) return;
       for (const [id, text] of items) {
+        const original = base?.nodes.get(id);
+        if (original) original.description = text;
         const node = data?.nodes.get(id);
         if (node) node.description = text;
         const b = visible.get(id);
@@ -386,11 +419,11 @@
       const b = e.target.closest('[data-node]');
       const node = data.nodes.get(b?.getAttribute('data-node'));
       if (!node) return;
-      if (node.dirs) return focus(node.id);
-      canvas.querySelector('.map-selected')?.classList.remove('map-selected');
-      b.classList.add('map-selected');
-      chosen = node.id;
-      select(chosen);
+      const multiple = e.ctrlKey || e.metaKey;
+      if (node.dirs && !multiple) return focus(node.id);
+      select(node.id, multiple);
+      for (const [id, item] of visible) item.classList.toggle('map-selected', selected.has(id));
+      chosen = selected.has(node.id) ? node.id : '';
       showSelection();
     });
     canvas.addEventListener('dblclick', (e) => {

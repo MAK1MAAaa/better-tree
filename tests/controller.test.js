@@ -60,6 +60,11 @@ function openController(t, root, destination, command = 'betterTree.open') {
       static joinPath = joinPath;
     },
     RelativePattern: class RelativePattern {},
+    CancellationTokenSource: class {
+      token = { isCancellationRequested: false };
+      cancel() { this.token.isCancellationRequested = true; }
+      dispose() {}
+    },
     ViewColumn: { Active: 1 },
     ProgressLocation: { Notification: 15 },
     QuickPickItemKind: { Separator: -1 },
@@ -368,4 +373,118 @@ test('AI 分析中刷新未修改的文件仍能保存结果', { timeout: 5000 }
   await analysis;
   assert.deepEqual(JSON.parse(await fs.readFile(notes, 'utf8')), { [id]: '建议说明' });
   assert.equal(rows()[0].description, '建议说明');
+});
+
+async function plannerFixture(t) {
+  const root = await fixture(t, {
+    'src/auth/Login.ts': '// 登录入口\nexport const PRIVATE_BODY = 1',
+    'src/auth/.env': 'DO_NOT_SEND',
+    'src/shared/util.ts': '// 共享函数',
+    'dest': null,
+  });
+  const api = openController(t, root, undefined, 'betterTree.plan');
+  await api.send('ready');
+  assert.equal(api.messages.at(-2).type, 'openPlan');
+  const latest = () => api.messages.findLast((m) => m.type === 'state');
+  const plan = (ids) => api.send('plan', { ids, goal: '重组登录模块', draftId: latest().draftId });
+  await plan(['src']);
+  assert.equal(api.messages.at(-2).type, 'openSettings');
+  assert.equal(api.messages.at(-2).resume.goal, '重组登录模块');
+  await api.send('saveSettings', {
+    section: 'ai', settings: { endpoint: 'https://fixture.example/v1', model: 'example', keyAction: 'keep' },
+  });
+  vscode.window.withProgress = (_, run) => run({}, { onCancellationRequested: () => ({ dispose() {} }) });
+  vscode.window.showQuickPick = (choices) => choices.find((item) => /^发送 \d+ 项/.test(item.label));
+  const requests = [];
+  const result = { from: 'src/auth/Login.ts', to: 'dest/account/Form.ts', reason: '集中管理登录表单' };
+  const planned = Promise.withResolvers();
+  const reply = () => {
+    const content = JSON.stringify({ summary: '整理账户模块', changes: [result] });
+    return Response.json({ choices: [{ message: { content } }] });
+  };
+  const fetcher = t.mock.method(globalThis, 'fetch', async (_, init) => {
+    requests.push(JSON.parse(JSON.parse(init.body).messages[1].content));
+    planned.resolve();
+    return reply();
+  });
+  return { ...api, root, result, plan, latest, requests, fetcher, planned, reply };
+}
+
+test('自然语言生成方案只使用确认的选区，一步撤销、重做并导出，磁盘不变', async (t) => {
+  const { send, root, plan, latest, requests, result } = await plannerFixture(t);
+  await send('expand', { ids: ['src'] });
+  await send('act', { action: { type: 'rename', id: 'src/shared', name: 'common' } });
+  await plan(['src/auth']);
+  assert.deepEqual(requests, [{ goal: '重组登录模块', items: [
+    { path: 'src/auth', kind: 'directory' },
+    { path: 'src/auth/Login.ts', kind: 'file', description: '登录入口' },
+  ] }]);
+  assert.equal(latest().view, 'dual');
+  assert.equal(latest().generated, true);
+  assert.equal(latest().plan.reasons.find((r) => r.id === result.from).reason, result.reason);
+  const projected = (id) => latest().rows.find((r) => r.id === id).path;
+  assert.equal(projected(result.from), result.to);
+  await send('undo');
+  assert.equal(projected(result.from), result.from);
+  assert.equal(projected('src/shared'), 'src/common');
+  assert.equal(latest().plan, undefined);
+  assert.ok(!latest().rows.some((r) => r.path === 'dest/account'));
+  await send('redo');
+  assert.equal(projected(result.from), result.to);
+  const markdown = await send('export', { destination: 'preview', options: { mode: 'instructions', goal: latest().plan.goal } });
+  assert.match(markdown, /重组登录模块[\s\S]*Login\.ts.*dest\/account\/Form\.ts/);
+  assert.deepEqual(await fs.readdir(path.join(root.fsPath, 'dest')), []);
+  assert.ok((await fs.readFile(path.join(root.fsPath, result.from), 'utf8')).includes('PRIVATE_BODY'));
+});
+
+test('AI 可继续整理手动预演的虚拟目录，真实 ID 和敏感路径的改名不会泄漏', async (t) => {
+  const { send, plan, result, latest, requests } = await plannerFixture(t);
+  await send('loadAll');
+  await send('act', { action: { type: 'create', parent: 'dest', name: 'account' } });
+  const id = latest().rows.find((row) => row.change === 'created').id;
+  await send('act', { action: { type: 'rename', id: 'src/auth/.env', name: 'public.ts' } });
+  await send('act', { action: { type: 'move', ids: [result.from], parent: id } });
+  result.from = 'dest/account/Login.ts';
+  result.to = 'dest/account/Start.ts';
+  await plan([id, 'src/auth']);
+  assert.deepEqual(requests[0].items.map((item) => item.path).sort(), ['dest/account', result.from, 'src/auth']);
+  assert.ok(latest().rows.some((r) => r.id === 'src/auth/Login.ts' && r.path === result.to));
+  await send('undo');
+  assert.ok(latest().rows.some((r) => r.path === result.from && r.parent === id));
+});
+
+test('等待 AI 时可继续手动预演，迟到的方案不覆盖新草稿', { timeout: 5000 }, async (t) => {
+  const { send, plan, latest, planned, fetcher, reply } = await plannerFixture(t);
+  const response = Promise.withResolvers();
+  fetcher.mock.mockImplementation(() => { planned.resolve(); return response.promise; });
+  const pending = plan(['src']);
+  await planned.promise;
+  await send('act', { action: { type: 'rename', id: 'src', name: 'source' } });
+  response.resolve(reply());
+  await assert.rejects(pending, /已变化/);
+  assert.equal(latest().plan, undefined);
+  assert.equal(latest().rows.find((r) => r.id === 'src').path, 'source');
+});
+
+test('失效原路径或被排除的目标会拒绝整批，取消请求不会留下草稿', async (t) => {
+  const { plan, root, send, latest, result, fetcher, planned } = await plannerFixture(t);
+  vscode.workspace.getConfiguration = () => ({ get: (key) => key === 'exclude' ? ['dist'] : 'yes' });
+  result.to = 'dist/generated/File.ts';
+  await assert.rejects(plan(['src']), /已排除/);
+  result.to = 'dest/account/File.ts';
+  await fs.rename(path.join(root.fsPath, result.from), path.join(root.fsPath, 'gone.ts'));
+  await assert.rejects(plan(['src']), /无法访问/);
+  await send('refresh');
+  assert.ok(!latest().undo);
+  const started = Promise.withResolvers();
+  fetcher.mock.mockImplementation((_, { signal }) => new Promise((_resolve, reject) => {
+    started.resolve();
+    signal.addEventListener('abort', () => reject(Error('aborted')), { once: true });
+  }));
+  await planned.promise;
+  const pending = plan([]);
+  await started.promise;
+  await send('cancelPlan');
+  await pending;
+  assert.ok(!latest().undo);
 });

@@ -168,3 +168,42 @@ test('仅有依赖链时从空闲目标开始，路径按 Markdown 规则转义'
   assert.deepEqual(steps(rows), ['1. 移动 `b` → ``c`d``', '2. 移动 `a` → `b`']);
   assert.doesNotMatch(renderMarkdown('instructions', rows, options), /临时|循环/);
 });
+
+test('跨目录多选按真实路径折叠重复子项且保留同名前缀和大小写不同的分支', () => {
+  const rows = project([
+    ...entries,
+    { id: 'Form', kind: 'directory' },
+    { id: 'Form/extra.ts', kind: 'file' },
+    { id: 'forms', kind: 'directory' },
+    { id: 'forms/login.ts', kind: 'file' },
+  ], [rename('form', 'future'), move('spare', 'form/登录.tsx')], true);
+  const md = renderMarkdown('subtree', rows, {
+    root: 'demo',
+    selected: ['form/登录.tsx', 'forms/login.ts', 'form', 'Form/extra.ts', 'form'],
+  });
+  assert.equal(md.match(/登录\.tsx/g)?.length, 1);
+  assert.equal(md.match(/表单组件/g)?.length, 1);
+  assert.match(md, /forms\/login\.ts/);
+  assert.match(md, /Form\/extra\.ts/);
+  assert.match(md, /other\.ts/);
+  assert.doesNotMatch(md, /future|spare|feature|重构目标/);
+});
+
+test('无草稿时导出多选范围、规划目标和限制，单选字符串与数组行为一致', () => {
+  const rows = project(entries, [], true);
+  const md = renderMarkdown('subtree', rows, {
+    root: 'demo', selected: ['form/登录.tsx', 'spare/blank'],
+    goal: '提取登录功能', requirements: '保持公共组件位置不变',
+  });
+  assert.match(md, /提取登录功能/);
+  assert.match(md, /保持公共组件位置不变/);
+  assert.match(md, /form\/登录\.tsx  — 登录表单/);
+  assert.match(md, /spare\/blank\//);
+  assert.match(md, /不.*修改文件/);
+  assert.doesNotMatch(md, /other\.ts|feature|表单组件/);
+  assert.equal(renderMarkdown('subtree', rows, options),
+    renderMarkdown('subtree', rows, { ...options, selected: ['form'] }));
+  for (const selected of [[], ['/draft', 'form'], ['form', 'gone'], ['form', 'form/../oops'], [null]]) {
+    assert.throws(() => renderMarkdown('subtree', rows, { root: 'demo', selected }));
+  }
+});

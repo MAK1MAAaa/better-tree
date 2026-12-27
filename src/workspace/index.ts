@@ -7,6 +7,7 @@ import { extractText } from './extract';
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'variant' });
 const fs = vscode.workspace.fs;
 const { FileType, Uri } = vscode;
+export const readConcurrency = 8;
 
 function checkCancellation(token?: vscode.CancellationToken): void {
   if (token?.isCancellationRequested) throw new vscode.CancellationError();
@@ -83,7 +84,7 @@ export async function walk(
   root: vscode.Uri,
   parent: string,
   excludes: string[],
-  token: vscode.CancellationToken
+  token?: vscode.CancellationToken
 ): Promise<Entry[]> {
   const skip = exclusionFilter(excludes);
   const entries = await list(root, parent, skip, token);
@@ -91,7 +92,7 @@ export async function walk(
   // Bounded fan-out avoids saturating remote filesystem providers on large trees.
   for (let index = 0; index < folders.length; ) {
     checkCancellation(token);
-    const batch = folders.slice(index, index + 8);
+    const batch = folders.slice(index, index + readConcurrency);
     index += batch.length;
     const groups = await Promise.all(
       batch.map(async (folder) => {

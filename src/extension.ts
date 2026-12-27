@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { HistoryRequest, HistorySession, Revisions } from './history/revisions';
 import { html } from './panel';
 import { analyze, isAIConfigured, probeAI, readAISettings, saveAISettings } from './ai';
+import { planRefactor } from './ai/planning';
 import { readDirectorySettings, saveDirectorySettings } from './settings';
 import { Review, Output } from './session';
 import { watchWorkspace } from './watcher';
@@ -19,10 +20,11 @@ function isAction(v: unknown): v is Action {
   return a.type === 'move' && strings(a.ids) && typeof a.parent === 'string';
 }
 
-type View = 'history' | 'overview' | 'single';
-type Destination = View | 'settings' | 'configure';
+type View = 'history' | 'overview' | 'single' | 'dual';
+type Destination = View | 'settings' | 'configure' | 'plan';
 type Request = HistoryRequest & {
   draftId?: string;
+  goal?: string;
   section?: 'directory' | 'ai';
   mode?: 'models' | 'test';
   settings?: unknown;
@@ -51,6 +53,7 @@ class Controller implements vscode.Disposable {
   private scan?: vscode.CancellationTokenSource;
   private readonly probes = new Map<string, AbortController>();
   private analyses = new AbortController();
+  private planning?: AbortController;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -110,6 +113,11 @@ class Controller implements vscode.Disposable {
           return;
         }
         if (msg.type === 'root') this.scan?.cancel();
+        if (msg.type === 'cancelPlan') {
+          if (msg.root === this.review?.root.toString()) this.planning?.abort();
+          this.send({ type: 'done', sequence: msg.sequence });
+          return;
+        }
         if (msg.type === 'describe' && strings(msg.ids)) {
           const session = this.review;
           if (session && (!msg.root || msg.root === folderKey(session.folder))) {
@@ -148,13 +156,14 @@ class Controller implements vscode.Disposable {
     if (!this.closed) void this.panel.webview.postMessage(data);
   }
 
-  private snapshot(select?: string, view?: View) {
+  private snapshot(select?: string, view?: View, generated = false) {
     if (!this.review) return;
     this.send({
       type: 'state',
       ...this.review.snapshot(),
       select,
       view,
+      generated,
       trusted: vscode.workspace.isTrusted,
       root: folderKey(this.review.folder),
       roots: (vscode.workspace.workspaceFolders ?? []).map((f) => ({ key: folderKey(f), name: f.name })),
@@ -179,23 +188,22 @@ class Controller implements vscode.Disposable {
       })
       .catch((e) => this.send({ type: 'failed', message: errorText(e), sequence: msg.sequence }));
     // Start with a consistent tree, but leave the queue free while AI waits for input or the network.
-    if (msg.type !== 'analyze') this.tasks = task;
+    if (msg.type !== 'analyze' && msg.type !== 'plan') this.tasks = task;
   }
 
-  private commitAnalysis(session: Review, validate: () => Promise<void>, save: () => Promise<void>) {
+  private inSession(session: Review, work: () => Promise<void>) {
     const write = this.tasks.then(async () => {
       if (this.closed || session !== this.review) throw Error('工作区已切换，分析结果已失效。');
-      await validate();
-      if (this.closed) throw new vscode.CancellationError();
-      await save();
+      await work();
     });
-    // The original analyze request reports failures to its own Webview sequence.
+    // The original request reports failures to its own Webview sequence.
     this.tasks = write.catch(() => {});
     return write;
   }
 
   private async switchTo(folder: vscode.WorkspaceFolder) {
     this.analyses.abort();
+    this.planning = undefined;
     this.analyses = new AbortController();
     this.cancelProbes();
     this.git.reset();
@@ -247,8 +255,54 @@ class Controller implements vscode.Disposable {
         await this.review.load(part);
       }
     }
-    this.snapshot(select, select ? 'single' : preferences ? undefined : view);
+    this.snapshot(select, select ? 'single' : preferences || view === 'plan' ? undefined : view);
     if (preferences) this.send({ type: 'openSettings', section });
+    if (view === 'plan') this.send({ type: 'openPlan' });
+  }
+
+  private async plan(session: Review, { ids, goal, draftId, root }: Request) {
+    if (!vscode.workspace.isTrusted) throw Error('受限工作区中无法使用 AI 重构。');
+    if (!strings(ids) || typeof goal !== 'string' || !goal.trim() || goal.length > 2000)
+      throw Error('请检查重构范围，输入 1 至 2000 字的重构目标。');
+    if (root !== session.root.toString() || draftId !== session.currentDraft)
+      throw Error('预演已变化，请重新确认重构范围。');
+    if (this.planning) throw Error('已有方案正在生成。');
+    if (!isAIConfigured(this.context)) {
+      this.send({ type: 'openSettings', section: 'ai', resume: { ids, goal, draftId } });
+      return;
+    }
+    const controller = (this.planning = new AbortController());
+    const signal = AbortSignal.any([controller.signal, this.analyses.signal]);
+    try {
+      if (!session.complete) {
+        await this.inSession(session, async () => {
+          if (session.complete || signal.aborted) return;
+          const scan = new vscode.CancellationTokenSource();
+          const cancel = () => scan.cancel();
+          signal.addEventListener('abort', cancel);
+          try {
+            await session.loadAll(scan.token);
+            this.snapshot();
+          } finally {
+            signal.removeEventListener('abort', cancel);
+            scan.dispose();
+          }
+        });
+      }
+      if (signal.aborted) return;
+      const input = await session.planInput(ids, signal);
+      if (input.draftId !== draftId) throw Error('预演已变化，请重新确认重构范围。');
+      const proposal = await planRefactor(this.context, input.entries, goal, signal, input.directories);
+      if (!proposal || signal.aborted) return;
+      await this.inSession(session, async () => {
+        await session.applyPlan(input, proposal, goal.trim(), signal);
+        this.snapshot(undefined, 'dual', true);
+      });
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    } finally {
+      if (this.planning === controller) this.planning = undefined;
+    }
   }
 
   private cancelProbes(mode?: string) {
@@ -315,10 +369,12 @@ class Controller implements vscode.Disposable {
     if (!session || (msg.root && msg.root !== folderKey(session.folder))) return;
     let select: string | undefined;
     switch (msg.type) {
+      case 'refresh':
       case 'loadAll': {
         const scan = (this.scan = new vscode.CancellationTokenSource());
         try {
-          await session.loadAll(scan.token);
+          if (msg.type === 'refresh') await session.refresh(undefined, scan.token);
+          else await session.loadAll(scan.token);
         } finally {
           scan.dispose();
           this.scan = undefined;
@@ -362,6 +418,8 @@ class Controller implements vscode.Disposable {
           throw Error('说明无效。');
         await session.edit(msg.id, msg.value.trim(), msg.before);
         break;
+      case 'plan':
+        return this.plan(session, msg);
       case 'analyze': {
         if (!strings(msg.ids)) return;
         if (!isAIConfigured(this.context) && vscode.workspace.isTrusted) {
@@ -375,13 +433,14 @@ class Controller implements vscode.Disposable {
           msg.deep === true,
           (items) =>
             analyze(this.context, session.root, items, msg.deep === true, (check) => (validate = check), signal),
-          (save) => this.commitAnalysis(session, validate, save)
+          (save) => this.inSession(session, async () => {
+            await validate();
+            if (this.closed) throw new vscode.CancellationError();
+            await save();
+          })
         );
         break;
       }
-      case 'refresh':
-        await session.refresh();
-        break;
       case 'external': {
         if (!this.changes.size) return;
         const changes = this.changes;
@@ -439,6 +498,7 @@ export function activate(context: vscode.ExtensionContext) {
       show('overview', uri instanceof vscode.Uri ? uri : undefined)
     ),
     vscode.commands.registerCommand('betterTree.history', () => show('history')),
+    vscode.commands.registerCommand('betterTree.plan', () => show('plan')),
     vscode.commands.registerCommand('betterTree.settings', () => show('settings')),
     vscode.commands.registerCommand('betterTree.configureAI', () => show('configure')),
     { dispose: () => controller?.dispose() }

@@ -125,17 +125,24 @@ async function collectItem(root: vscode.Uri, entry: Entry, deep: boolean): Promi
   return analysisItem(entry, deep, data);
 }
 
+type RequestMode = 'summary' | 'deep' | 'plan';
+
 async function confirmRequest(
   settings: Settings,
   items: AnalysisItem[],
   body: string,
-  deep: boolean,
+  mode: RequestMode,
   skipped: number
 ): Promise<boolean> {
-  const mode = deep ? '深度分析 · 含完整源码' : '摘要分析';
+  const titleByMode = {
+    plan: '重构规划 · 目标、路径和用途说明',
+    deep: '深度分析 · 含完整源码',
+    summary: '摘要分析',
+  };
+  const fileLabel = { plan: '文件', deep: '完整源码', summary: '文件摘要' };
   const target = settings.endpoint + ' · ' + settings.model;
   const count = '将发送 ' + items.length + ' 项，已跳过 ' + skipped + ' 项';
-  const title = [mode, count, target].join(' · ');
+  const title = [titleByMode[mode], count, target].join(' · ');
   const send = { label: '发送 ' + items.length + ' 项', detail: target };
   const choice = await vscode.window.showQuickPick(
     [
@@ -144,7 +151,7 @@ async function confirmRequest(
       { label: '发送清单', kind: vscode.QuickPickItemKind.Separator },
       ...items.map((item) => ({
         label: item.path,
-        description: item.kind === 'directory' ? '目录' : deep ? '完整源码' : '文件摘要',
+        description: item.kind === 'directory' ? '目录' : fileLabel[mode],
       })),
     ],
     { title, placeHolder: '选择发送或查看内容，Esc 取消', ignoreFocusOut: true }
@@ -174,6 +181,59 @@ function checkTrust(): void {
   if (!vscode.workspace.isTrusted) throw new Error('受限工作区中无法发送 AI 请求。');
 }
 
+function checkActive(signal?: AbortSignal) {
+  if (signal?.aborted) throw new vscode.CancellationError();
+  checkTrust();
+}
+
+export function configuredService(context: vscode.ExtensionContext, signal?: AbortSignal): Settings {
+  checkActive(signal);
+  const settings = context.globalState.get<Settings>(settingsKey);
+  if (!settings) throw new Error('请先配置 AI 服务。');
+  return settings;
+}
+
+export async function reviewedCompletion(
+  context: vscode.ExtensionContext,
+  settings: Settings,
+  items: AnalysisItem[],
+  body: string,
+  mode: RequestMode,
+  skipped: number,
+  signal?: AbortSignal
+): Promise<string | undefined> {
+  checkActive(signal);
+  if (!(await confirmRequest(settings, items, body, mode, skipped))) return;
+  checkActive(signal);
+  const key = await readKey(context, settings.endpoint);
+  const content = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: mode === 'plan' ? 'Better Tree 正在生成重构方案' : 'Better Tree 正在生成说明',
+      cancellable: true,
+    },
+    async (_, token) => {
+      checkActive(signal);
+      if (token.isCancellationRequested) return;
+      const abort = new AbortController();
+      const subscription = token.onCancellationRequested(() => abort.abort());
+      try {
+        const active = signal ? AbortSignal.any([abort.signal, signal]) : abort.signal;
+        const content = await requestCompletion(settings.endpoint, key, body, active);
+        return token.isCancellationRequested ? undefined : content;
+      } catch (error) {
+        checkActive(signal);
+        if (token.isCancellationRequested) return undefined;
+        throw error;
+      } finally {
+        subscription.dispose();
+      }
+    }
+  );
+  checkActive(signal);
+  return content;
+}
+
 export async function analyze(
   context: vscode.ExtensionContext,
   root: vscode.Uri,
@@ -182,16 +242,9 @@ export async function analyze(
   onValidate?: (validate: () => Promise<void>) => void,
   signal?: AbortSignal
 ): Promise<Map<string, string>> {
-  function checkActive() {
-    if (signal?.aborted) throw new vscode.CancellationError();
-    checkTrust();
-  }
-  checkActive();
+  const settings = configuredService(context, signal);
   if (!entries.length || entries.length > maxEntries)
     throw new Error('每次请选择 1 至 ' + maxEntries + ' 项（含目录及后代）。');
-  const settings = context.globalState.get<Settings>(settingsKey);
-  if (!settings) throw new Error('请先配置 AI 服务。');
-  const { endpoint } = settings;
   const items: AnalysisItem[] = [];
   for (const entry of entries) {
     const item = await collectItem(root, entry, deep).catch(() => undefined);
@@ -201,7 +254,7 @@ export async function analyze(
   const body = buildRequest(settings.model, items);
   // The caller runs this inside the write queue after the user has reviewed the suggestions.
   onValidate?.(async () => {
-    checkActive();
+    checkActive(signal);
     for (const item of items) {
       const entry = entries.find((candidate) => candidate.id === item.path);
       const current = entry && (await collectItem(root, entry, deep).catch(() => undefined));
@@ -209,33 +262,15 @@ export async function analyze(
         throw new Error('分析期间源内容已变化，请重新分析。');
     }
   });
-  checkActive();
-  if (!(await confirmRequest(settings, items, body, deep, entries.length - items.length))) return new Map();
-  checkActive();
-  const key = await readKey(context, endpoint);
-  const content = await vscode.window.withProgress(
-    {
-      location: vscode.ProgressLocation.Notification,
-      title: 'Better Tree 正在生成说明',
-      cancellable: true,
-    },
-    async (_, token) => {
-      checkActive();
-      const abort = new AbortController();
-      const subscription = token.onCancellationRequested(() => abort.abort());
-      try {
-        const active = signal ? AbortSignal.any([abort.signal, signal]) : abort.signal;
-        return await requestCompletion(endpoint, key, body, active);
-      } catch (error) {
-        checkActive();
-        if (token.isCancellationRequested) return undefined;
-        throw error;
-      } finally {
-        subscription.dispose();
-      }
-    }
+  const content = await reviewedCompletion(
+    context,
+    settings,
+    items,
+    body,
+    deep ? 'deep' : 'summary',
+    entries.length - items.length,
+    signal
   );
-  checkActive();
   if (!content) return new Map();
   const suggestions = parseSuggestions(content, items);
   const choices = items.flatMap((item) => {
@@ -258,6 +293,6 @@ export async function analyze(
     canPickMany: true,
     ignoreFocusOut: true,
   });
-  checkActive();
+  checkActive(signal);
   return new Map((accepted ?? []).map((item) => [item.label, item.detail]));
 }

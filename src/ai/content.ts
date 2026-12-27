@@ -2,7 +2,7 @@ import type { Entry } from '../types';
 
 export const maxEntries = 40;
 export const maxFileBytes = 256 * 1024;
-const maxPayloadBytes = 96 * 1024;
+export const maxPayloadBytes = 96 * 1024;
 
 export interface AnalysisItem {
   path: string;
@@ -17,11 +17,14 @@ const privatePath =
 const knownCredential =
   /-----BEGIN [^\n]{0,80}PRIVATE KEY-----|\b(?:sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{20,}|AKIA[A-Z0-9]{16})\b|(?:xox[abeprs]|xapp)-[a-z0-9]|hooks\.slack(?:-gov)?\.com\/services\//i;
 const uriWithPassword = /\b[a-z][a-z0-9+.-]{0,63}:\/\/[^/\s:@?#]*:[^/\s@?#]+@/i;
+// Local header extraction may clip a credential before the terminating @host.
+// Keep ordinary URLs ending in a numeric port.
+const clippedCredential = /\b[a-z][a-z0-9+.-]{0,63}:\/\/[^/\s:@?#]*:(?!\d{1,5}$)[^/\s@?#]+$/i;
 // Match suffixes such as DB_PASSWORD, while retaining ordinary parameter types and comparisons.
 const credentialAssignment =
   /(?:api[_-]?key|secret|password|token)["']?\s*(?:=(?!=|>)\s*|:\s*(?!(?:string|number|boolean|unknown|any)(?:\[\])?[ \t]*(?:[,;)}|\r\n]|$)))\S/i;
 
-function sensitiveText(value: string): boolean {
+export function sensitiveText(value: string): boolean {
   return knownCredential.test(value) || uriWithPassword.test(value) || credentialAssignment.test(value);
 }
 
@@ -94,12 +97,17 @@ export function summarize(source: string): string {
   return [notes.join(' ').trim().slice(0, 500), ...symbols].filter(Boolean).join('\n').slice(0, 1800);
 }
 
-export function analysisItem(entry: Entry, deep: boolean, data?: Uint8Array): AnalysisItem | undefined {
+export function entryMetadata(entry: Entry): AnalysisItem | undefined {
   if (entry.error || entry.kind === 'link' || !allowedPath(entry.id, entry.kind)) return;
   const item: AnalysisItem = { path: entry.id, kind: entry.kind };
-  if (entry.description && !sensitiveText(entry.description))
+  if (entry.description && !sensitiveText(entry.description) && !clippedCredential.test(entry.description))
     item.description = entry.description.slice(0, 500);
-  if (entry.kind === 'directory') return item;
+  return item;
+}
+
+export function analysisItem(entry: Entry, deep: boolean, data?: Uint8Array): AnalysisItem | undefined {
+  const item = entryMetadata(entry);
+  if (!item || item.kind === 'directory') return item;
   if (!data || data.length > maxFileBytes) return;
   let text: string;
   try {
