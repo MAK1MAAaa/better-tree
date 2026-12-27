@@ -1,8 +1,8 @@
 {
   "name": "better-tree",
   "displayName": "Better Tree",
-  "description": "全项目结构地图、带用途说明的目录树、Git 提交前后对比与重构预演。",
-  "version": "0.5.0",
+  "description": "全局目录地图、自然语言重构预演、Git 提交双树对照与多选导出。",
+  "version": "0.6.0",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
@@ -33,6 +33,11 @@
         "title": "打开目录审查",
         "category": "Better Tree",
         "icon": "$(list-tree)"
+      },
+      {
+        "command": "betterTree.plan",
+        "title": "用自然语言规划重构",
+        "category": "Better Tree"
       },
       {
         "command": "betterTree.history",

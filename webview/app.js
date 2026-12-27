@@ -83,11 +83,15 @@
     b.onclick = action;
     return b;
   }
+  const { impact, caption, outline, filterTree } = window.reviewModel;
   const previous = host.getState() || {};
   /** @type {PanelState} */
   const state = { rows: [], roots: [], loaded: [], root: previous.root || '' };
   let view = previous.view || 'overview',
     scanId,
+    planId,
+    filter,
+    searchTimer,
     expandPending = false,
     scanned = false,
     initialExpansion = previous.view === undefined;
@@ -117,7 +121,6 @@
   const dialog = $('dialog');
   const menu = $('menu');
   const parentOf = (id) => id.substring(0, id.lastIndexOf('/'));
-  const baseName = (id) => id.slice(id.lastIndexOf('/') + 1);
   const actual = (id) => !!id && !id.startsWith('/');
   const editable = (r) => !!r && (!actual(r.id) || (state.trusted && r.kind !== 'link'));
   const canAnalyze = (deep) =>
@@ -127,8 +130,9 @@
       const r = index.get(id);
       return actual(id) && r && (r.kind === 'file' || (!deep && r.kind === 'directory'));
     });
-  const edited = () => state.rows.filter((r) => r.change);
-  const issues = () => state.rows.filter((r) => r.conflict);
+  const edited = () => state.impact?.changes ?? [];
+  const issues = () => state.impact?.conflicts ?? [];
+  const exportable = () => selected.size > 0 && [...selected].every((id) => actual(id) && index.get(id)?.kind !== 'link');
   const first = () => index.get(selected.values().next().value);
   const status = (r) => (r.change === 'created' ? '新建' : r.change === 'renamed' ? '改名' : '移动');
   const sortName = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' }).compare;
@@ -158,6 +162,10 @@
   }
   function send(type, data = {}, onDone) {
     const sequence = ++seq;
+    if (type === 'plan') {
+      planId = sequence;
+      updatePlanButton();
+    }
     outstanding.set(sequence, onDone);
     if (outstanding.size === 1) busyTimer = setTimeout(() => $('app').classList.add('busy'), 160);
     host.postMessage({ type, root: state.root, sequence, ...data });
@@ -312,54 +320,6 @@
   );
   document.addEventListener('pointercancel', clearDrop);
   window.addEventListener('blur', clearDrop);
-  function buildList(p) {
-    const current = p.side === 'before';
-    const groups = new Map();
-    const matches = new Set();
-    const query = $('query').value.trim().toLowerCase();
-    const add = (r, was, parent, name) => {
-      if (!groups.has(parent)) groups.set(parent, []);
-      groups.get(parent).push({ r, was, name });
-    };
-    for (const r of state.rows) {
-      const real = actual(r.id);
-      if (current && !real) continue;
-      if (!current) add(r, false, r.parent, r.name);
-      if (real && (current || (p.side === 'single' && r.change)))
-        add(r, true, parentOf(r.id), baseName(r.id));
-      if (
-        query &&
-        [r.name, r.description, r.path, real ? r.id : ''].some((v) => v?.toLowerCase().includes(query))
-      ) {
-        let id = r.id;
-        while (id && !matches.has(id)) {
-          matches.add(id);
-          id = current ? parentOf(id) : index.get(id)?.parent;
-        }
-        if (p.side === 'single' && real)
-          for (let dir = parentOf(r.id); dir; dir = parentOf(dir)) matches.add(dir);
-      }
-    }
-    const list = [];
-    function visit(id, depth) {
-      const items = groups.get(id);
-      if (!items) return;
-      items.sort(
-        (a, b) =>
-          Number(b.r.kind === 'directory') - Number(a.r.kind === 'directory') || sortName(a.name, b.name)
-      );
-      for (const item of items) {
-        const r = item.r;
-        if (query && !matches.has(r.id)) continue;
-        item.depth = depth;
-        item.open = expanded.has(r.id) || !!query;
-        list.push(item);
-        if (r.kind === 'directory' && item.open && !(item.was && !current)) visit(r.id, depth + 1);
-      }
-    }
-    visit('', 0);
-    p.list = list;
-  }
   function glyph(r, name, open) {
     if (r.kind === 'directory') return [open ? 'open' : 'folder', ''];
     if (r.kind === 'link') return ['link', ''];
@@ -412,9 +372,19 @@
             : r.change === 'moved'
               ? '↘ 移入'
               : status(r);
-    if (flag) tail.append(el('span', 'flag', flag));
+    const group = dir && state.impact.folders.get(r.id);
+    if (group) {
+      const summary = caption(group);
+      const badge = button(caption(group, true), null, null, 'impact-badge');
+      badge.title = summary + ' · 在双树中对照';
+      badge.setAttribute('aria-label', r.path + ' · ' + badge.title);
+      badge.dataset.row = 'impact';
+      badge.classList.toggle('danger', !!group.conflicts.size);
+      tail.append(badge);
+    } else if (flag) tail.append(el('span', 'flag', flag));
     line.title = [
       r.conflict || r.error,
+      group && caption(group),
       moved && actual(r.id) ? r.id + ' → ' + r.path : r.path,
       r.description,
     ]
@@ -455,7 +425,8 @@
     p.height = h;
     p.spacer.style.height = p.list.length ? p.list.length * h + 'px' : '100%';
     const frag = document.createDocumentFragment();
-    if (!p.list.length) frag.append(el('div', 'blank', $('query').value ? '未找到匹配项' : '目录为空'));
+    if (!p.list.length)
+      frag.append(el('div', 'blank', $('query').value ? '未找到匹配项' : filter ? '此侧没有匹配路径' : '目录为空'));
     for (let i = start; i < end; i++) frag.append(rowNode(p, p.list[i], i));
     p.spacer.replaceChildren(frag);
     clearTimeout(requestTimer);
@@ -464,7 +435,7 @@
   function updateTools() {
     const r = first(),
       count = edited().length,
-      conflicts = issues().length;
+      conflicts = state.impact.folders.get('')?.conflicts.size ?? 0;
     $('undo').disabled = !state.undo;
     $('redo').disabled = !state.redo;
     $('ai').disabled = !canAnalyze(false);
@@ -472,7 +443,7 @@
     $('changes').classList.toggle('on', !!count);
     $('count').textContent = count + ' 项变更';
     $('conflicts').hidden = !conflicts;
-    $('conflicts').replaceChildren(icon('warning'), conflicts + ' 项冲突');
+    $('conflicts').replaceChildren(icon('warning'), conflicts + ' 处冲突');
     $('status').textContent =
       selected.size > 1 ? '已选 ' + selected.size + ' 项' : r ? r.path : state.rows.length + ' 项已加载';
     $('status').title = r?.path || '';
@@ -489,8 +460,13 @@
       if (dual) makePane('before');
       makePane(dual ? 'after' : 'single');
     }
+    const visibleIds = filterTree(state.rows, index, $('query').value, filter?.ids);
     panes.forEach((p, i) => {
-      buildList(p);
+      if (p.rows !== state.rows) {
+        p.rows = state.rows;
+        p.build = outline(state.rows, p.side);
+      }
+      p.list = p.build(expanded, visibleIds);
       draw(p, true);
       if (scrolls[i] !== undefined) p.viewport.scrollTop = scrolls[i];
       draw(p);
@@ -537,6 +513,7 @@
   }
   function reveal(id) {
     if (!index.has(id)) return;
+    if (filter && !filter.ids.has(id)) clearFilter();
     for (let dir = index.get(id)?.parent; dir; dir = index.get(dir)?.parent) expanded.add(dir);
     if (actual(id)) for (let dir = parentOf(id); dir; dir = parentOf(dir)) expanded.add(dir);
     $('query').value = '';
@@ -571,6 +548,7 @@
       return;
     }
     const action = event.target.closest('button');
+    if (action?.dataset.row === 'impact') return compare(r.id);
     if (!action || !selected.has(r.id)) select(p, r.id, event);
     if (action?.dataset.row === 'edit') edit(r);
     else if (action) rowMenu(r, action);
@@ -670,10 +648,11 @@
         ['移动所选项', 'move', destination],
         ['新建目录', 'new', newFolder],
         null,
+        ['AI 重构所选项', 'spark', planDialog, !state.trusted || !!planId || !!issues().length],
         ['AI 摘要分析', 'spark', () => ai(false), !canAnalyze(false)],
         ['AI 深度分析', 'code', () => ai(true), !canAnalyze(true)],
         null,
-        ['导出选中子树', 'out', () => exportDialog('subtree', r.id), !actual(r.id)],
+        [subtreeLabel(), 'out', () => exportDialog('subtree'), !exportable()],
         ['打开源文件', 'link', () => send('open', { id: r.id }), r.kind !== 'file'],
       ],
       event
@@ -787,10 +766,17 @@
     target.focus();
   }
   const modes = { instructions: '重构指令', tree: '完整目录树', subtree: '选中子树', changes: '仅变更清单' };
-  function exportDialog(mode, selectedId = first()?.id) {
+  const subtreeLabel = () => selected.size > 1 ? '选中子树 · ' + selected.size + ' 项' : '选中子树';
+  function exportDialog(mode) {
+    const selection = [...selected];
     outputMode = mode;
     const output = (target) => ({
-      options: { mode: outputMode, selected: selectedId, goal, requirements },
+      options: {
+        mode: outputMode,
+        selected: outputMode === 'subtree' ? selection : undefined,
+        goal,
+        requirements: limits.value,
+      },
       destination: target,
     });
     modal('导出 Markdown', '复制', () => submit('export', output('copy')), true);
@@ -798,15 +784,15 @@
     $('buttons').children[1].before(save);
     const type = field('导出内容', 'select');
     for (const [id, name] of Object.entries(modes)) {
-      const option = new Option(name, id);
+      const option = new Option(id === 'subtree' ? subtreeLabel() : name, id);
       option.disabled =
-        (id === 'subtree' && !actual(selectedId)) ||
+        (id === 'subtree' && !exportable()) ||
         (id === 'instructions' && (!edited().length || !!issues().length));
       type.add(option);
     }
     type.value = mode;
-    const objective = field('重构目标', 'input', goal);
-    objective.placeholder = '按预演结果整理目录结构，保持现有业务行为';
+    const objective = field('重构目标', 'textarea', goal);
+    objective.rows = 2;
     const limits = field('执行要求', 'textarea', requirements);
     limits.rows = 2;
     const pre = el('pre');
@@ -814,17 +800,22 @@
     const update = () => {
       $('problem').hidden = true;
       goal = objective.value;
-      requirements = limits.value;
-      remember();
       outputMode = type.value;
-      objective.parentElement.hidden = limits.parentElement.hidden = outputMode !== 'instructions';
+      if (outputMode === 'subtree' && requirements === defaultRequirements) limits.value = '';
+      else limits.value = requirements;
+      limits.placeholder = outputMode === 'subtree' ? '选填，如保留公共组件和现有测试路径' : defaultRequirements;
+      remember();
+      objective.parentElement.hidden = limits.parentElement.hidden =
+        outputMode !== 'instructions' && outputMode !== 'subtree';
+      objective.placeholder = outputMode === 'subtree' ? '选填，附上目标以导出重构需求' : '按预演结果整理目录结构';
       pre.textContent = '正在整理…';
       pre.dataset.seq = String(send('export', output('preview')));
     };
     const debounce = () => {
       clearTimeout(previewTimer);
       goal = objective.value;
-      requirements = limits.value;
+      requirements = outputMode === 'subtree' && !limits.value ? defaultRequirements : limits.value;
+      remember();
       previewTimer = setTimeout(update, 280);
     };
     type.onchange = update;
@@ -842,6 +833,95 @@
   function ai(deep) {
     send('analyze', { ids: [...selected], deep });
   }
+  function updatePlanButton() {
+    const b = $('plan');
+    b.hidden = view === 'history';
+    b.disabled = !state.trusted;
+    b.classList.toggle('running', !!planId);
+    b.title = !state.trusted ? '需要受信任的工作区' : planId ? '取消生成方案' : '用自然语言规划重构';
+    b.querySelector('span').textContent = planId ? '取消生成' : 'AI 重构';
+  }
+  function planDialog() {
+    if (planId) return send('cancelPlan');
+    if (!state.trusted) return notify('受限工作区中无法使用 AI 重构。', true);
+    if (issues().length) {
+      compare('', true);
+      return notify('请先处理当前预演中的冲突。', true);
+    }
+    if (view === 'history') navigate('single');
+    const ids = [...selected];
+    const draftId = state.draftId;
+    modal('用自然语言规划重构', '生成预演', () => {
+      if (!objective.value.trim()) return objective.focus();
+      goal = objective.value.trim();
+      remember();
+      dialog.close();
+      send('plan', { ids: scope.value === 'selected' ? ids : [], goal, draftId });
+    });
+    const scope = field('规划范围', 'select');
+    if (ids.length) scope.add(new Option('选中的 ' + ids.length + ' 项及其后代', 'selected'));
+    scope.add(new Option('整个项目 · ' + $('project').textContent, 'all'));
+    const paths = el('div', 'scope-list');
+    for (const id of ids.slice(0, 50)) paths.append(el('span', '', index.get(id).path));
+    if (ids.length > 50) paths.append(el('span', '', '另有 ' + (ids.length - 50) + ' 项'));
+    scope.onchange = () => { paths.hidden = scope.value !== 'selected'; };
+    paths.hidden = !ids.length;
+    $('fields').append(paths);
+    const objective = field('重构目标', 'textarea', goal);
+    objective.rows = 5;
+    objective.maxLength = 2000;
+    objective.required = true;
+    objective.placeholder = '把登录相关文件移到 src/features/auth，保留公共组件和通用 hooks。';
+    objective.focus();
+    if (state.plan) objective.select();
+  }
+  $('plan').onclick = planDialog;
+  function renderImpact() {
+    const group = state.impact?.folders.get('');
+    $('impactBar').hidden = !group || view === 'history';
+    if (!group) return;
+    const partial = !state.allLoaded || state.rows.some((row) => row.error);
+    $('impactAll').querySelector('span').textContent =
+      (partial ? '已加载 · ' : '') + group.changes + ' 项变更 · 影响 ' + group.files + ' 个文件';
+    $('impactIssues').hidden = !group.conflicts.size;
+    $('impactIssues').querySelector('span').textContent = group.conflicts.size + ' 处冲突';
+    $('clearImpact').hidden = !filter;
+    if (filter) {
+      const scope = index.get(filter.scope)?.path || (filter.issues ? '仅冲突' : '仅看影响');
+      $('clearImpact').querySelector('span').textContent = scope;
+      $('clearImpact').title = '取消筛选 · ' + scope;
+    }
+    $('planSummary').hidden = !state.plan;
+    if (state.plan) {
+      $('planSummary').querySelector('span').textContent = state.plan.summary;
+      $('planSummary').title = '查看方案理由 · ' + state.plan.summary;
+    }
+  }
+  function clearFilter() {
+    filter = undefined;
+    renderImpact();
+  }
+  function compare(scope, onlyConflicts = false) {
+    const ids = state.impact.filter(scope, onlyConflicts);
+    if (!ids.size) return;
+    filter = { scope, issues: onlyConflicts, ids };
+    $('query').value = '';
+    choose('');
+    tray = onlyConflicts ? 'issues' : '';
+    navigate('dual');
+    panes.forEach((p) => (p.viewport.scrollTop = 0));
+  }
+  $('impactAll').onclick = () => compare('');
+  $('impactIssues').onclick = () => compare('', true);
+  $('clearImpact').onclick = () => {
+    clearFilter();
+    refresh();
+  };
+  $('planSummary').onclick = () => {
+    if (!isTree()) navigate('dual');
+    tray = 'changes';
+    renderTray();
+  };
   function confirmMigration() {
     const draftId = state.draftId;
     const rows = edited();
@@ -880,6 +960,14 @@
     if (state.trusted && edited().length) top.append(button('确认迁移完成', confirmMigration, 'check'));
     top.append(close);
     container.replaceChildren(top);
+    const plan = tray === 'changes' && state.plan;
+    const reasons = new Map();
+    if (plan) {
+      const summary = el('div', 'plan-detail');
+      summary.append(icon('spark'), el('span', '', plan.goal));
+      container.append(summary);
+      for (const item of plan.reasons) reasons.set(item.id, item.reason);
+    }
     for (const r of list) {
       const b = button(
         '',
@@ -889,7 +977,9 @@
       );
       if (actual(r.id) && r.path !== r.id) b.append(el('span', 'cut', r.id), icon('arrow', 14));
       b.append(el('span', 'cut', r.path), el('div', 'grow'), el('b', 'cut', r.conflict || status(r)));
-      b.title = [r.id, r.path, r.conflict].filter(Boolean).join(' · ');
+      const reason = reasons.get(r.id);
+      if (reason) b.append(el('span', 'plan-reason', reason));
+      b.title = [actual(r.id) && r.id, r.path, r.conflict, reason].filter(Boolean).join(' · ');
       container.append(b);
     }
   }
@@ -899,8 +989,13 @@
     icon,
     glyph,
     describe,
-    select(id) {
-      choose(id);
+    compare,
+    selected,
+    select(id, multiple) {
+      if (!multiple) choose(id);
+      else if (selected.has(id)) selected.delete(id);
+      else selected.add(id);
+      active = selected.has(id) ? id : first()?.id || '';
       remember();
     },
     locate(id, all) {
@@ -937,6 +1032,9 @@
     view = next;
     dual = view === 'dual';
     for (const [id, key] of Object.entries(tabs)) $(id).setAttribute('aria-pressed', String(view === key));
+    if (!isTree()) filter = undefined;
+    renderImpact();
+    updatePlanButton();
     $('overview').hidden = view !== 'overview';
     $('history').hidden = view !== 'history';
     $('treeArea').hidden = $('treeActions').hidden = !isTree();
@@ -972,6 +1070,7 @@
   $('cancelScan').onclick = () => host.postMessage({ type: 'cancelScan', root: state.root });
   $('expandAll').onclick = () => {
     $('query').value = '';
+    clearFilter();
     expandPending = !state.allLoaded;
     expandDirectories();
     if (expandPending) scan();
@@ -1011,7 +1110,7 @@
     popup(e.currentTarget, [
       ['重构指令', 'spark', () => exportDialog('instructions'), !edited().length || issues().length],
       ['完整目录树', 'list', () => exportDialog('tree')],
-      ['选中子树', 'folder', () => exportDialog('subtree'), !actual(first()?.id)],
+      [subtreeLabel(), 'folder', () => exportDialog('subtree'), !exportable()],
       ['仅变更清单', 'branch', () => exportDialog('changes')],
     ]);
   $('root').onclick = (e) =>
@@ -1025,17 +1124,28 @@
     );
   $('query').oninput = () => {
     if ($('query').value) scan();
-    if (view === 'overview') overview.update(state, $('query').value);
-    else refresh();
+    clearTimeout(searchTimer);
+    const run = () => {
+      if (view === 'overview') overview.update(state, $('query').value);
+      else if (isTree()) refresh();
+    };
+    if (state.rows.length > 3000) searchTimer = setTimeout(run, 100);
+    else run();
   };
   /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll('button[data-cmd]')).forEach(
     (b) =>
       (b.onclick = () => {
         const cmd = b.dataset.cmd;
         if (cmd === 'refresh' && view === 'history') return historyView.open();
-        if (cmd === 'refresh') scanned = false;
+        if (cmd === 'refresh') {
+          if (scanId) return;
+          $('scan').hidden = false;
+          scanId = send('refresh');
+          return;
+        }
         if (cmd === 'collapse') {
           initialExpansion = expandPending = false;
+          clearFilter();
           expanded.clear();
           $('query').value = '';
           refresh();
@@ -1067,6 +1177,7 @@
       }
       $('query').value = '';
       hideMenu();
+      clearFilter();
       tray = '';
       choose('');
       refresh();
@@ -1094,6 +1205,7 @@
     const changed = state.root !== data.root;
     if (changed) {
       scanned = expandPending = false;
+      filter = planId = undefined;
       initialExpansion = true;
       expanded.clear();
       requested.clear();
@@ -1105,8 +1217,26 @@
       if (dialog.open) dialog.close();
       preferences.close();
     }
+    const lastPlan = state.plan;
     Object.assign(state, data);
+    state.plan = data.plan;
     index = new Map(state.rows.map((r) => [r.id, r]));
+    state.impact = impact(state.rows, index, state.caseSensitive);
+    if (state.plan && (data.generated || !lastPlan || lastPlan.goal !== state.plan.goal))
+      goal = state.plan.goal;
+    else if (!state.plan && goal === lastPlan?.goal) goal = '';
+    if (data.generated) {
+      $('query').value = '';
+      tray = 'changes';
+      choose('');
+      filter = { scope: '', issues: false };
+    }
+    if (filter) {
+      const group = state.impact.folders.get(filter.scope);
+      if (group && (!filter.issues || group.conflicts.size))
+        filter.ids = state.impact.filter(filter.scope, filter.issues);
+      else filter = undefined;
+    }
     $('app').hidden = false;
     $('empty').hidden = true;
     $('project').textContent = state.roots.find((f) => f.key === state.root)?.name || '';
@@ -1121,6 +1251,8 @@
     const next = data.view || view;
     navigate(next, !initialized || changed || !!data.view, reload);
     initialized = true;
+    if (data.generated) panes.forEach((p) => (p.viewport.scrollTop = 0));
+    if (isTree() && !scanned && !state.allLoaded && (edited().length || issues().length)) scan();
     if (data.select && isTree()) {
       reveal(data.select);
       if (index.get(data.select)?.kind === 'directory') {
@@ -1134,6 +1266,7 @@
   window.addEventListener('message', (event) => {
     const msg = event.data;
     if (msg.type === 'state') loadState(msg);
+    if (msg.type === 'openPlan') planDialog();
     if (msg.type === 'openSettings') preferences.open(msg.section, msg.resume);
     if (msg.type === 'settingsData' || msg.type === 'probeResult') preferences.receive(msg);
     if (view === 'history' && msg.root === state.root) historyView.receive(msg);
@@ -1166,6 +1299,10 @@
     }
     if (msg.type === 'notice') notify(msg.message);
     if (msg.type === 'done' || msg.type === 'failed') {
+      if (planId && msg.sequence === planId) {
+        planId = undefined;
+        updatePlanButton();
+      }
       if (msg.sequence === scanId && scanId) {
         scanId = undefined;
         expandPending = false;

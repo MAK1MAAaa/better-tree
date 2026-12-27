@@ -462,3 +462,102 @@ test('总览增量扫描新子树，支持仅收到深层路径的通知，移�
   await review.refresh();
   assert.ok(review.snapshot().loaded.includes('src/new/folder'));
 });
+
+test('多步 AI 方案重开后按组撤销，失败保留重做分支，手动改动截断旧分支', async (t) => {
+  const { review, reopen, state } = await setup(t);
+  await scan(review);
+  await review.act(rename('src/forms', 'widgets'));
+  const { signal } = new AbortController();
+  const goal = '把认证功能放到一个模块';
+  const proposal = {
+    summary: '整合认证模块',
+    reasons: [{ id: 'src/widgets/Login.ts', reason: '保留表单与登录逻辑的关联' }],
+    actions: [
+      { type: 'create', id: '/plan', name: 'account', parent: 'src' },
+      move('/plan', 'src/widgets/Login.ts', hook),
+      rename('src/widgets/Login.ts', 'Entry.ts'),
+    ],
+  };
+  const input = await review.planInput(['src/forms', hook], signal);
+  await review.applyPlan(input, proposal, goal, signal);
+  const restored = await reopen();
+  assert.equal(restored.snapshot().plan.goal, goal);
+  assert.equal(restored.snapshot().plan.reasons[0].id, form);
+  assert.equal(row(restored, form).path, 'src/account/Entry.ts');
+  await restored.history('undo');
+  assert.equal(restored.snapshot().plan, undefined);
+  assert.equal(row(restored, form).path, 'src/widgets/Login.ts');
+  assert.equal(row(restored, hook).path, hook);
+  await scan(restored);
+  const retry = await restored.planInput(['src/forms', hook], signal);
+  const before = restored.snapshot();
+  const fail = t.mock.method(state, 'update', async () => { throw Error('无法保存草稿'); });
+  await assert.rejects(restored.applyPlan(retry, proposal, goal, signal), /无法保存/);
+  assert.deepEqual(restored.snapshot(), before);
+  fail.mock.restore();
+  await restored.history('redo');
+  assert.equal(row(restored, form).path, 'src/account/Entry.ts');
+  await restored.history('undo');
+  await restored.act(rename(form, 'Current.ts'));
+  const branched = await reopen();
+  assert.ok(!branched.snapshot().plan && !branched.snapshot().redo);
+  await branched.history('undo');
+  assert.equal(row(branched, form).path, 'src/widgets/Login.ts');
+});
+
+test('旧版草稿没有方案记录时仍可撤销和重做', async (t) => {
+  const { review, reopen, state } = await setup(t);
+  await review.act(rename('src/forms', 'forms2'));
+  const key = 'draft.1.' + review.root.toString();
+  const data = state.get(key);
+  delete data.plans;
+  await state.update(key, data);
+  const restored = await reopen();
+  await restored.history('undo');
+  assert.equal(row(restored, 'src/forms').path, 'src/forms');
+  await restored.history('redo');
+  assert.equal(row(restored, 'src/forms').path, 'src/forms2');
+});
+
+test('AI 不通过目录缓存带出已排除、已移出选区或受保护的 README，保留显式说明', async (t) => {
+  const { review } = await setup(t, {
+    'src/private/README.md': '# OMIT_PRIVATE',
+    'src/secrets/README.md': '# OMIT_SECRETS',
+    'src/normal/README.md': '# OMIT_MOVED',
+    'src/other/README.md': '# INCLUDE_DOC',
+  }, ['src/private/README.md']);
+  await scan(review);
+  await review.describe(['src/normal', 'src/secrets', 'src/private', 'src/other']);
+  assert.equal(row(review, 'src/secrets').description, 'OMIT_SECRETS');
+  assert.equal(row(review, 'src/private').description, '');
+  assert.doesNotMatch(await render(review, 'subtree', ['src/private', 'src/auth']), /OMIT_PRIVATE/);
+  await review.act(move('', 'src/normal/README.md'));
+  const scope = await review.planInput(['src'], new AbortController().signal);
+  const { entryMetadata } = require('../out/ai/content');
+  const items = scope.entries.map(entryMetadata).filter(Boolean);
+  assert.doesNotMatch(JSON.stringify(items), /OMIT_/);
+  assert.equal(items.find((r) => r.path === 'src/forms').description, '登录控件');
+  assert.equal(items.find((r) => r.path === 'src/other/README.md').description, 'INCLUDE_DOC');
+  await review.analyze(['src/private', 'src/secrets'], false, async (entries) => {
+    assert.doesNotMatch(JSON.stringify(entries.map(entryMetadata)), /OMIT_/);
+    return new Map();
+  });
+});
+
+test('检查隐藏目标期间取消 AI 方案，草稿和持久化记录都不变', async (t) => {
+  const { review, state, disk } = await setup(t);
+  await scan(review);
+  const controller = new AbortController();
+  const input = await review.planInput([form], controller.signal);
+  const before = review.snapshot();
+  const saved = t.mock.method(state, 'update');
+  const stat = vscode.workspace.fs.stat;
+  t.mock.method(vscode.workspace.fs, 'stat', async (uri) => {
+    if (uri.fsPath === disk('src/forms/New.ts')) controller.abort();
+    return stat(uri);
+  });
+  const proposal = { actions: [rename(form, 'New.ts')], summary: '统一命名', reasons: [] };
+  await assert.rejects(review.applyPlan(input, proposal, '改名', controller.signal), vscode.CancellationError);
+  assert.deepEqual(review.snapshot(), before);
+  assert.equal(saved.mock.callCount(), 0);
+});

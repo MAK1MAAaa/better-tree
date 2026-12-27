@@ -269,7 +269,7 @@
         const analyze = resume;
         close();
         notify('设置已保存');
-        if (analyze) send('analyze', analyze);
+        if (analyze) send('goal' in analyze ? 'plan' : 'analyze', analyze);
       });
       saving = job;
       update();

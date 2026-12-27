@@ -36,6 +36,7 @@
         <div class="grow"></div>
         <button data-cmd="refresh" title="刷新目录" aria-label="刷新目录"><i data-icon="refresh"></i></button>
         <button id="settings" title="Better Tree 设置" aria-label="Better Tree 设置" aria-haspopup="dialog"><i data-icon="settings"></i></button>
+        <button id="plan" title="用自然语言规划重构"><i data-icon="spark"></i><span>AI 重构</span></button>
         <button class="primary" id="export"><i data-icon="out"></i>导出<i data-icon="down"></i></button>
       </header>
       <div class="tools">
@@ -76,7 +77,14 @@
         </div>
       </div>
       <div id="warning" role="alert" hidden></div>
-      <div id="scan" hidden>正在读取完整目录<button id="cancelScan">取消</button></div>
+      <div id="scan" hidden>正在读取目录<button id="cancelScan">取消</button></div>
+      <div id="impactBar" aria-label="预演影响" hidden>
+        <button id="impactAll" title="在双树中对照受影响路径"><i data-icon="split"></i><span></span></button>
+        <button id="impactIssues" hidden><i data-icon="warning"></i><span></span></button>
+        <button id="clearImpact" hidden><span class="cut"></span><i data-icon="close"></i></button>
+        <div class="grow"></div>
+        <button id="planSummary" hidden><i data-icon="spark"></i><span class="cut"></span></button>
+      </div>
       <section id="overview" aria-label="项目结构地图"></section>
       <section id="history" aria-label="Git 提交历史" hidden></section>
       <div id="treeArea" hidden>
@@ -211,6 +219,7 @@
     </dialog>
     <script nonce="__NONCE__" src="__MODELS_JS__"></script>
     <script nonce="__NONCE__" src="__SETTINGS_JS__"></script>
+    <script nonce="__NONCE__" src="__REVIEW_JS__"></script>
     <script nonce="__NONCE__" src="__MAPJS__"></script>
     <script nonce="__NONCE__" src="__GITJS__"></script>
     <script nonce="__NONCE__" src="__JS__"></script>

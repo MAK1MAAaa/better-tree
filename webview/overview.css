@@ -358,3 +358,22 @@ button.map-label:hover:not(:disabled) {
 .map-file-note:empty {
   display: none;
 }
+.map-impact {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  max-width: 54%;
+  font-size: 11px;
+  line-height: 17px;
+  padding: 0 4px;
+}
+.inner > .map-impact {
+  top: 3px;
+  right: 3px;
+}
+.map-block:has(> .map-impact) {
+  border-color: var(--folder);
+}
+.map-block:has(> .map-impact.danger) {
+  border-color: var(--error);
+}

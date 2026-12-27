@@ -1,10 +1,11 @@
 import { pathKey } from '../preview';
 import type { ExportMode, Row } from '../types';
+import { validRelativePath } from '../workspace/paths';
 
 interface ExportOptions {
   root: string;
   caseSensitive?: boolean;
-  selected?: string;
+  selected?: string | string[];
   goal?: string;
   requirements?: string;
   excludes?: string[];
@@ -38,13 +39,27 @@ function parentOf(path: string): string {
   return path.substring(0, path.lastIndexOf('/'));
 }
 
+/** Use exact workspace IDs, regardless of how conflicts in projected paths are compared. */
+export function selectionRoots(selected?: string | string[]): string[] {
+  const ids = new Set(Array.isArray(selected) ? selected : [selected]);
+  if (!ids.size) throw new Error('请先选择真实目录或文件。');
+  const roots: string[] = [];
+  for (const id of ids) {
+    if (typeof id !== 'string' || !validRelativePath(id)) throw new Error('请选择真实目录或文件。');
+    let parent = parentOf(id);
+    while (parent && !ids.has(parent)) parent = parentOf(parent);
+    if (!parent) roots.push(id);
+  }
+  return roots.sort(compare);
+}
+
 function withKind(row: Row, name: string): string {
   if (row.kind === 'directory') return name + '/';
   if (row.kind === 'link') return name + ' ↗ [符号链接]';
   return name;
 }
 
-function tree(rows: Row[], root: string, projected: boolean, selected?: Row): string {
+function tree(rows: Row[], root: string, projected: boolean, selected?: Row[]): string {
   const children = new Map<string, Row[]>();
   const nameOf = (row: Row) => (projected ? row.name : row.id.slice(row.id.lastIndexOf('/') + 1));
   for (const row of rows) {
@@ -58,7 +73,7 @@ function tree(rows: Row[], root: string, projected: boolean, selected?: Row): st
     line(withKind(row, name)) +
     (row.description ? '  — ' + line(row.description) : '') +
     (row.error ? '  [读取不完整]' : '');
-  const lines = [selected ? describe(selected, selected.id) : line(root) + '/'];
+  const lines: string[] = [];
   const stack: { row: Row; prefix: string; last: boolean }[] = [];
   function enqueue(id: string, prefix: string): void {
     const group = children.get(id);
@@ -71,11 +86,15 @@ function tree(rows: Row[], root: string, projected: boolean, selected?: Row): st
       stack.push({ row: group[i]!, prefix, last: i === group.length - 1 });
     }
   }
-  enqueue(selected?.id ?? '', '');
-  while (stack.length) {
-    const { row, prefix, last } = stack.pop()!;
-    lines.push(prefix + (last ? '└── ' : '├── ') + describe(row, nameOf(row)));
-    if (row.kind === 'directory') enqueue(row.id, prefix + (last ? '    ' : '│   '));
+  for (const start of selected ?? [undefined]) {
+    if (lines.length) lines.push('');
+    lines.push(start ? describe(start, start.id) : line(root) + '/');
+    enqueue(start?.id ?? '', '');
+    while (stack.length) {
+      const { row, prefix, last } = stack.pop()!;
+      lines.push(prefix + (last ? '└── ' : '├── ') + describe(row, nameOf(row)));
+      if (row.kind === 'directory') enqueue(row.id, prefix + (last ? '    ' : '│   '));
+    }
   }
   const content = lines.join('\n');
   const fence = marker(content, 3);
@@ -215,14 +234,30 @@ export function renderMarkdown(mode: ExportMode, rows: Row[], options: ExportOpt
   const root = options.root.split(/[/\\]/).filter(Boolean).pop() || '工作区';
   const heading = '仓库：' + code(root);
   if (mode === 'tree' || mode === 'subtree') {
-    const selected = mode === 'subtree' ? rows.find((row) => row.id === options.selected) : undefined;
-    if (mode === 'subtree' && (!selected || selected.id.startsWith('/'))) {
-      throw new Error('请先从真实目录中选中要导出的节点。');
+    let selected: Row[] | undefined;
+    if (mode === 'subtree') {
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      selected = selectionRoots(options.selected).map((id) => {
+        const row = byId.get(id);
+        if (!row) throw new Error('选中路径已失效，请重新选择。');
+        return row;
+      });
     }
     const scope = [heading, '结构：当前仓库'];
+    if (selected && selected.length > 1) scope.push('选中范围：' + selected.length + ' 个独立根节点，含目录后代');
     if (options.excludes?.length) scope.push('排除：' + options.excludes.map(code).join('、'));
     const title = selected ? '# 选中子树' : '# 完整目录树';
-    return [title, scope.join('  \n'), tree(rows, root, false, selected)].join('\n\n') + '\n';
+    const output = [title, scope.join('  \n')];
+    if (selected && (options.goal?.trim() || options.requirements?.trim())) {
+      if (options.goal?.trim()) output.push('## 重构目标', options.goal.trim());
+      if (options.requirements?.trim()) output.push('## 约束条件', options.requirements.trim());
+      output.push(
+        '仅为下列选中路径及其后代提出重构方案，列出原路径、目标路径和调整理由。范围外的依赖请单独标注，未经确认不要修改文件。',
+        '## 当前结构'
+      );
+    }
+    output.push(tree(rows, root, false, selected));
+    return output.join('\n\n') + '\n';
   }
 
   const conflicts = rows.filter((row) => row.conflict);

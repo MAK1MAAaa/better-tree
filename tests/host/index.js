@@ -100,7 +100,7 @@ function snapshot(root) {
 
 async function checkSettings(ext, session) {
   const commands = await vscode.commands.getCommands(true);
-  for (const id of ['betterTree.settings', 'betterTree.configureAI']) assert.ok(commands.includes(id), id);
+  for (const id of ['betterTree.settings', 'betterTree.configureAI', 'betterTree.plan']) assert.ok(commands.includes(id), id);
   const { readDirectorySettings, saveDirectorySettings } = require(path.join(ext.extensionPath, 'out/settings'));
   const root = session.root;
   const before = readDirectorySettings(root);
@@ -240,6 +240,15 @@ async function check(folder, token, passed) {
   passed.push('真实说明写入与并发保护');
 
   const before = snapshot(root);
+  const planningPanel = require('./panel').createPanel(ext);
+  try {
+    await session.loadAll(token);
+    await planningPanel.refactor(folder, session, token);
+    assert.deepEqual(snapshot(root), before);
+    passed.push('Webview 多选导出、自然语言输入、模拟方案双树对照、影响筛选和整批撤销');
+  } finally {
+    planningPanel.dispose();
+  }
   await session.act({ type: 'rename', id: 'src/components', name: 'hooks' });
   await session.act({ type: 'rename', id: 'src/hooks', name: 'components' });
   const swap = await output('instructions');

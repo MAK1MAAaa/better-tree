@@ -1,16 +1,25 @@
 import * as vscode from 'vscode';
 import { randomUUID } from 'node:crypto';
 import { Entry, Row, Action, ExportMode } from './types';
-import { readLevel, walk, extract, assertCurrent } from './workspace';
+import { readLevel, walk, extract, assertCurrent, readConcurrency } from './workspace';
 import { exclusionFilter } from './workspace/paths';
 import { readDescriptions, saveDescriptions } from './descriptions';
 import { project } from './preview';
 import { migrateDescriptions } from './migration';
 import { maxEntries } from './ai/content';
-import { renderMarkdown } from './export';
+import { maxPlanItems, type RefactorPlan } from './ai/planning';
+import { bindPlan, checkPlanTargets, planningScope, type PlanningScope } from './refactor';
+import { renderMarkdown, selectionRoots } from './export';
+
+interface PlanStep extends Pick<RefactorPlan, 'summary' | 'reasons'> {
+  start: number;
+  end: number;
+  goal: string;
+}
 
 interface Draft {
   steps: Action[];
+  plans?: PlanStep[];
   cursor: number;
   originals: Entry[];
   notes: [string, string][];
@@ -38,7 +47,7 @@ function referenced(steps: Action[]): Set<string> {
 
 export interface Output {
   mode: ExportMode;
-  selected?: string;
+  selected?: string | string[];
   goal?: string;
   requirements?: string;
 }
@@ -54,6 +63,7 @@ export class Review {
   private readonly readErrors = new Map<string, string>();
   private readonly notes = new Map<string, string>();
   private readonly steps: Action[] = [];
+  private plans: PlanStep[] = [];
   private draftId: string = randomUUID();
   private cursor = 0;
   private storeError = '';
@@ -71,6 +81,7 @@ export class Review {
     const saved = state.get<Draft>(this.key);
     if (saved) {
       this.steps = saved.steps;
+      this.plans = saved.plans ?? [];
       this.cursor = saved.cursor;
       for (const entry of saved.originals) {
         this.entries.set(entry.id, entry);
@@ -95,18 +106,26 @@ export class Review {
   }
 
   private async persist() {
-    this.draftId = randomUUID();
     const originals: Entry[] = [];
     for (const id of referenced(this.steps)) {
       const entry = this.entries.get(id);
       if (entry) originals.push({ id, kind: entry.kind });
     }
-    const data: Draft = { originals, steps: this.steps, cursor: this.cursor, notes: [...this.notes] };
+    const data: Draft = {
+      originals, steps: this.steps, plans: this.plans, cursor: this.cursor, notes: [...this.notes],
+    };
     await this.state.update(this.key, this.steps.length ? data : undefined);
+    this.draftId = randomUUID();
   }
 
   private text(entry: Entry): string {
     return this.notes.get(entry.id) || this.descriptions.get(entry.id) || this.extracted.get(entry.id) || '';
+  }
+
+  private aiText(id: string, kind: Entry['kind']) {
+    // An inferred directory note belongs to README.md. Send it only via the file's own
+    // listing, so cached text cannot bypass the selected scope or privacy filters.
+    return this.notes.get(id) || this.descriptions.get(id) || (kind === 'file' ? this.extracted.get(id) : undefined);
   }
 
   private rows(): Row[] {
@@ -130,6 +149,8 @@ export class Review {
       rows: this.rows(),
       loaded: [...this.groups.keys()],
       allLoaded: this.allLoaded,
+      caseSensitive: this.sensitive,
+      plan: this.plans.filter((item) => item.end <= this.cursor).at(-1),
       version: this.version,
       draftId: this.draftId,
       undo: this.cursor > 0,
@@ -153,7 +174,7 @@ export class Review {
   }
 
   /** Stage all reads before changing the live index, including its empty folders. */
-  async loadAll(token: vscode.CancellationToken): Promise<void> {
+  async loadAll(token?: vscode.CancellationToken): Promise<void> {
     const list = await walk(this.root, '', this.excludes, token);
     const levels = new Map<string, Entry[]>([['', []]]);
     const errors = new Map<string, string>();
@@ -166,7 +187,7 @@ export class Review {
       }
       levels.get(dirname(item.id))!.push(item);
     }
-    if (token.isCancellationRequested) throw new vscode.CancellationError();
+    if (token?.isCancellationRequested) throw new vscode.CancellationError();
     const refs = referenced(this.steps);
     this.generation++;
     for (const [parent, children] of levels) {
@@ -242,13 +263,27 @@ export class Review {
   }
 
   private async reload(levels: Set<string>) {
-    const pending = new Set([...levels].sort((a, b) => a.length - b.length));
-    for (const parent of pending) {
-      await this.load(parent, true);
-      if (!this.allLoaded) continue;
-      // Watchers may only report the root of a newly imported subtree.
-      for (const child of this.groups.get(parent) ?? []) {
-        if (!this.groups.has(child) && this.canLoad(child)) pending.add(child);
+    // Reconcile parents before reading children: a parent may have disappeared
+    // or been replaced by a link. Siblings can be loaded independently.
+    const pending: Set<string>[] = [];
+    const enqueue = (id: string) => {
+      const depth = id ? id.split('/').length : 0;
+      (pending[depth] ??= new Set()).add(id);
+    };
+    levels.forEach(enqueue);
+    for (const level of pending) {
+      if (!level) continue;
+      const parents = [...level];
+      for (let i = 0; i < parents.length; i += readConcurrency) {
+        const batch = parents.slice(i, i + readConcurrency);
+        await Promise.all(batch.map((parent) => this.load(parent, true)));
+        if (!this.allLoaded) continue;
+        // A watcher may report only the root of a newly imported subtree.
+        for (const parent of batch) {
+          for (const child of this.groups.get(parent) ?? []) {
+            if (!this.groups.has(child) && this.canLoad(child)) enqueue(child);
+          }
+        }
       }
     }
   }
@@ -276,7 +311,15 @@ export class Review {
     }
   }
 
-  async refresh(changed?: Set<string>) {
+  async refresh(changed?: Set<string>, token?: vscode.CancellationToken) {
+    if (token?.isCancellationRequested) throw new vscode.CancellationError();
+    if (!changed && this.allLoaded) {
+      // Reuse the bounded scan and retain the old snapshot if it is cancelled.
+      await this.loadAll(token);
+      this.extracted.clear();
+      await this.loadDescriptions();
+      return;
+    }
     this.generation++;
     if (!changed) {
       this.extracted.clear();
@@ -307,8 +350,9 @@ export class Review {
   }
 
   /** Extract only the notes needed for visible rows. Do not serialize navigation behind disk I/O. */
-  async describe(ids: string[], token?: vscode.CancellationToken) {
+  async describe(ids: string[], token?: vscode.CancellationToken | AbortSignal) {
     const generation = this.generation;
+    const skip = exclusionFilter(this.excludes);
     const pending = [...new Set(ids)].filter(
       (id) =>
         this.entries.has(id) && !this.missing.has(id) && !this.descriptions.has(id) && !this.extracted.has(id)
@@ -317,11 +361,13 @@ export class Review {
     let position = 0;
     const worker = async () => {
       while (position < pending.length && this.generation === generation) {
-        if (token?.isCancellationRequested) throw new vscode.CancellationError();
+        if (token && ('aborted' in token ? token.aborted : token.isCancellationRequested))
+          throw new vscode.CancellationError();
         const id = pending[position++];
         const entry = this.entries.get(id);
         if (!entry) continue;
-        const text = await extract(this.root, entry).catch(() => '');
+        const text = entry.kind === 'directory' && skip(id + '/README.md', 'README.md')
+          ? '' : await extract(this.root, entry).catch(() => '');
         if (this.generation === generation && this.entries.has(id) && !this.descriptions.has(id)) {
           this.extracted.set(id, text);
           if (text) result.push([id, text]);
@@ -344,23 +390,90 @@ export class Review {
     ) {
       throw Error('此名称由版本控制、共享说明或依赖目录占用。');
     }
-    const next = [...this.active, action];
+    await this.append([action]);
+    return action.type === 'create' ? action.id : undefined;
+  }
+
+  get complete() {
+    return this.allLoaded;
+  }
+
+  get currentDraft() {
+    return this.draftId;
+  }
+
+  async planInput(ids: string[], signal: AbortSignal) {
+    if (!this.allLoaded) throw Error('请等待目录扫描结束。');
+    const version = this.version;
+    const draftId = this.draftId;
+    const scope = planningScope(this.rows(), ids);
+    const visible = scope.entries.filter((item) => !item.error);
+    if (visible.length <= maxPlanItems) {
+      const files = visible.filter((item) => item.kind === 'file');
+      await this.describe(files.map((item) => scope.byPath.get(item.id)!), signal);
+    }
+    for (const item of visible) item.description = this.aiText(scope.byPath.get(item.id)!, item.kind);
+    if (signal.aborted) throw new vscode.CancellationError();
+    if (version !== this.version || draftId !== this.draftId) throw Error('目录或草稿已变化，请重新生成方案。');
+    return { ...scope, version, draftId };
+  }
+
+  async applyPlan(
+    input: PlanningScope & { version: number; draftId: string },
+    proposal: RefactorPlan,
+    goal: string,
+    signal: AbortSignal
+  ) {
+    if (!vscode.workspace.isTrusted) throw Error('受限工作区中无法使用 AI 重构。');
+    if (input.version !== this.version || input.draftId !== this.draftId)
+      throw Error('生成期间目录或草稿已变化，请重新生成方案。');
+    const { actions, reasons, summary } = bindPlan(input, proposal);
+    const originals = new Set(actions.flatMap(affected).filter(real));
+    for (const id of originals) {
+      if (signal.aborted) throw new vscode.CancellationError();
+      await assertCurrent(this.root, id, this.entries.get(id)!.kind);
+    }
+    if (signal.aborted) throw new vscode.CancellationError();
+    await this.append(actions, { goal, reasons, summary }, signal);
+  }
+
+  private async append(
+    actions: Action[],
+    plan?: Pick<PlanStep, 'goal' | 'reasons' | 'summary'>,
+    signal?: AbortSignal
+  ) {
+    const next = [...this.active, ...actions];
     const refs = referenced(next);
-    project(
+    const rows = project(
       [...this.entries.values()].filter((e) => !this.missing.has(e.id) || refs.has(e.id)),
       next,
       this.sensitive
     );
-    this.steps.splice(this.cursor, this.steps.length - this.cursor, action);
-    this.cursor++;
+    if (plan) checkPlanTargets(rows, actions, this.excludes);
+    // Keep the flat action log compatible with 0.5 drafts. Each generated range is one undo step.
+    const start = this.cursor;
+    const redo = this.steps.splice(start, this.steps.length - start, ...actions);
+    const previous = this.plans;
+    this.plans = previous.filter((item) => item.end <= start);
+    this.cursor = next.length;
+    if (plan) this.plans.push({ ...plan, start, end: this.cursor });
+    try {
+      await this.checkHiddenTargets();
+      if (signal?.aborted) throw new vscode.CancellationError();
+      await this.persist();
+    } catch (error) {
+      this.cursor = start;
+      this.steps.splice(start, actions.length, ...redo);
+      this.plans = previous;
+      await this.checkHiddenTargets();
+      throw error;
+    }
     this.version++;
-    await this.checkHiddenTargets();
-    await this.persist();
-    return action.type === 'create' ? action.id : undefined;
   }
 
   private clearDraft() {
     this.steps.length = this.cursor = 0;
+    this.plans = [];
     this.notes.clear();
     for (const id of this.missing) this.entries.delete(id);
     this.missing.clear();
@@ -394,8 +507,10 @@ export class Review {
   }
 
   async history(command: 'undo' | 'redo' | 'reset') {
-    if (command === 'undo' && this.cursor) this.cursor--;
-    if (command === 'redo' && this.cursor < this.steps.length) this.cursor++;
+    if (command === 'undo' && this.cursor)
+      this.cursor = this.plans.find((item) => item.end === this.cursor)?.start ?? this.cursor - 1;
+    if (command === 'redo' && this.cursor < this.steps.length)
+      this.cursor = this.plans.find((item) => item.start === this.cursor)?.end ?? this.cursor + 1;
     if (command === 'reset') {
       this.clearDraft();
       await this.recheck(true);
@@ -448,7 +563,7 @@ export class Review {
     const add = (item: Entry) => {
       if (item.kind === 'link' || item.error || selected.has(item.id)) return;
       if (selected.size >= maxEntries) throw Error('单次分析最多 ' + maxEntries + ' 项，请缩小选中范围。');
-      selected.set(item.id, { ...item, description: this.text(item) });
+      selected.set(item.id, { ...item, description: this.aiText(item.id, item.kind) });
     };
     for (const id of ids) {
       const item = this.entries.get(id);
@@ -485,17 +600,23 @@ export class Review {
     const { mode, selected } = options;
     let rows: Row[];
     if (mode === 'tree' || mode === 'subtree') {
-      const parent = mode === 'subtree' ? selected || '' : '';
-      const rootEntry = this.entries.get(parent);
-      if (mode === 'subtree' && (!rootEntry || this.missing.has(parent)))
-        throw Error('请先选择真实目录或文件。');
-      const list =
-        !rootEntry || rootEntry.kind === 'directory'
-          ? await walk(this.root, parent, this.excludes, token)
-          : [];
-      if (rootEntry) {
-        await assertCurrent(this.root, rootEntry.id, rootEntry.kind);
-        list.unshift({ ...rootEntry });
+      const excludes = this.excludes;
+      const skip = exclusionFilter(excludes);
+      const roots = new Set(mode === 'subtree' ? selectionRoots(selected) : []);
+      const ancestors = new Set<string>();
+      const list = mode === 'tree' ? await walk(this.root, '', excludes, token) : [];
+      for (const id of roots) {
+        if (token.isCancellationRequested) throw new vscode.CancellationError();
+        const entry = this.entries.get(id);
+        if (!entry || this.missing.has(id)) throw Error('选中路径已失效，请重新选择。');
+        for (let part = id; part && !ancestors.has(part); part = dirname(part)) {
+          if (skip(part, part.slice(part.lastIndexOf('/') + 1))) throw Error('选中路径已被排除，请重新选择。');
+          if (part !== id) ancestors.add(part);
+        }
+        list.push({ ...entry });
+        if (entry.kind === 'directory') {
+          for (const child of await walk(this.root, id, excludes, token)) list.push(child);
+        }
       }
       // Only shared notes, cached extractions and bounded local reads. Never contact a model for export.
       let pos = 0;
@@ -503,17 +624,18 @@ export class Review {
         while (pos < list.length) {
           if (token.isCancellationRequested) throw new vscode.CancellationError();
           const item = list[pos++];
+          if (roots.has(item.id)) await assertCurrent(this.root, item.id, item.kind);
           item.description = this.text(item);
-          if (!item.description && !this.extracted.has(item.id)) {
+          const hiddenReadme = item.kind === 'directory' && skip(item.id + '/README.md', 'README.md');
+          if (!item.description && !hiddenReadme && !this.extracted.has(item.id)) {
             item.description = await extract(this.root, item).catch(() => '');
             this.extracted.set(item.id, item.description);
           }
         }
       };
       await Promise.all(Array.from({ length: Math.min(8, list.length) }, worker));
-      if (rootEntry) {
-        for (let id = dirname(parent); id; id = dirname(id)) list.push({ id, kind: 'directory' });
-      }
+      // Projection needs every parent, but only selected roots and descendants are rendered.
+      for (const id of ancestors) list.push({ id, kind: 'directory' });
       rows = project(list, [], this.sensitive);
     } else {
       await this.recheck(false);

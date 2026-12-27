@@ -810,3 +810,148 @@ h2 {
 .row.issue .flag {
   font-weight: 600;
 }
+
+#plan {
+  color: var(--folder);
+  font-weight: 550;
+  border: 1px solid color-mix(in srgb, var(--folder) 27%, var(--paper));
+  background: color-mix(in srgb, var(--folder) 7%, var(--paper));
+  padding: 5px 11px;
+  margin-left: 4px;
+}
+#plan:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--folder) 14%, var(--paper));
+}
+#plan.running {
+  color: var(--amber);
+}
+.scope-list {
+  max-height: 115px;
+  overflow: auto;
+  border-left: 2px solid var(--focus);
+  padding: 2px 10px;
+  font: 12px/1.7 var(--mono);
+  overflow-wrap: anywhere;
+}
+.scope-list span {
+  display: block;
+}
+#impactBar,
+.plan-detail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 16px;
+  background: color-mix(in srgb, var(--folder) 5%, var(--paper));
+  color: var(--folder);
+  font-size: 12px;
+}
+#impactBar {
+  flex-wrap: wrap;
+  border-top: 1px solid color-mix(in srgb, var(--folder) 15%, var(--paper));
+  font-variant-numeric: tabular-nums;
+}
+#impactBar button {
+  font-weight: 550;
+  min-height: 26px;
+  padding: 2px 6px;
+}
+#impactBar #planSummary {
+  min-width: 0;
+  max-width: 40%;
+  color: var(--ink);
+}
+#clearImpact {
+  max-width: min(38vw, 280px);
+  background: color-mix(in srgb, var(--folder) 10%, var(--paper));
+}
+#clearImpact:hover {
+  background: color-mix(in srgb, var(--folder) 17%, var(--paper));
+}
+#impactIssues,
+.impact-badge.danger,
+.map-impact.danger {
+  color: var(--error);
+  background: color-mix(in srgb, var(--error) 10%, var(--paper));
+}
+.impact-badge,
+.map-impact {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--folder);
+  background: color-mix(in srgb, var(--folder) 10%, var(--paper));
+  font-variant-numeric: tabular-nums;
+  padding: 1px 5px;
+  min-height: 20px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+button:is(.impact-badge, .map-impact):hover {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.row:has(.impact-badge):is(:hover, :focus-within) .quick {
+  display: none;
+}
+.row:has(.impact-badge):is(:hover, :focus-within) .quick[data-row="menu"] {
+  display: inline-flex;
+}
+.row:has(.impact-badge):is(:hover, :focus-within) .impact-badge {
+  flex: none;
+}
+.plan-detail {
+  align-items: flex-start;
+  padding: 7px 9px;
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+.plan-detail svg {
+  margin-top: 1px;
+}
+.record:has(.plan-reason) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  padding-block: 7px;
+  border-bottom: 1px solid var(--line);
+}
+.record:has(.plan-reason) .cut {
+  max-width: 41%;
+}
+.plan-reason {
+  flex-basis: 100%;
+  padding-left: 22px;
+  font: 12px/1.5 var(--vscode-font-family, system-ui);
+  color: var(--sub);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 665px) {
+  #impactBar {
+    padding: 4px 6px;
+    gap: 3px;
+  }
+  #impactBar #planSummary {
+    max-width: 100%;
+  }
+  #plan {
+    padding-inline: 6px;
+    margin-left: 1px;
+  }
+  #export {
+    margin-left: 4px;
+  }
+}
+@media (max-width: 420px) {
+  #impactBar button {
+    font-size: 11.5px;
+    padding-inline: 4px;
+  }
+  #plan i,
+  #export i {
+    display: none;
+  }
+  #conflicts svg,
+  #changes svg {
+    display: none;
+  }
+}
