@@ -1,7 +1,9 @@
+import { pathKey } from '../preview';
 import type { ExportMode, Row } from '../types';
 
 interface ExportOptions {
   root: string;
+  caseSensitive?: boolean;
   selected?: string;
   goal?: string;
   requirements?: string;
@@ -112,6 +114,102 @@ function targetRows(changes: Row[], byId: Map<string, Row>): Row[] {
   return Array.from(relevant);
 }
 
+interface Operation {
+  row: Row;
+  from?: string;
+  oldParent?: Operation;
+  departures: number;
+  arrivals: Operation[];
+  waitsForParent?: boolean;
+  successor?: Operation;
+}
+
+// A source must be vacated before reusing its name. Directory exceptions must
+// also leave their old parent before it moves, and arrive after the new one.
+function executionOrder(changes: Row[], rows: Row[], caseSensitive: boolean): string[] {
+  const key = (path: string) => pathKey(path, caseSensitive);
+  const jobs: Operation[] = changes.map((row) => ({
+    row,
+    from: row.change === 'created' ? undefined : row.id,
+    departures: 0,
+    arrivals: [],
+  }));
+  const originals = new Map(jobs.filter((job) => job.from).map((job) => [key(job.row.id), job]));
+  const slot = (r: Row) => (r.parent ? r.parent + '/' : '') + r.name;
+  if (!changes.some((r) => originals.has(key(slot(r))) || originals.has(key(r.path)))) return [];
+
+  const reserved = new Set(rows.flatMap((r) => [key(r.id), key(r.path)]));
+  const destinations = new Map(jobs.map((job) => [key(job.row.path), job]));
+  function ancestor(path: string, index: Map<string, Operation>) {
+    for (let id = parentOf(path); id; id = parentOf(id)) {
+      const parent = index.get(key(id));
+      if (parent) return parent;
+    }
+    return undefined;
+  }
+
+  for (const job of jobs) {
+    const { row } = job;
+    if (job.from) {
+      job.oldParent = ancestor(job.from, originals);
+      if (job.oldParent) job.oldParent.departures++;
+    }
+    const parent = ancestor(row.path, destinations);
+    if (parent) {
+      job.waitsForParent = true;
+      parent.arrivals.push(job);
+    }
+    const occupant = originals.get(key(row.path));
+    if (occupant) occupant.successor = job;
+  }
+  const ready: Operation[] = [];
+  const movable = new Set<Operation>();
+  function check(job: Operation) {
+    if (job.departures) return;
+    if (job.from === job.row.id) movable.add(job);
+    if (!job.waitsForParent && !originals.has(key(job.row.path))) ready.push(job);
+  }
+  jobs.forEach(check);
+
+  const steps: string[] = [];
+  let serial = 0;
+  let remaining = jobs.length;
+  while (ready.length || movable.size) {
+    // With no free destination, break a cycle by staging just one movable node.
+    const stage = !ready.length;
+    const job = ready.pop() ?? movable.values().next().value!;
+    const { row, from } = job;
+    let to = row.path;
+    if (stage) {
+      do {
+        to = '.better-tree-tmp-' + ++serial;
+      } while (reserved.has(key(to)));
+      job.from = to;
+    } else {
+      remaining--;
+      for (const child of job.arrivals) {
+        child.waitsForParent = false;
+        check(child);
+      }
+    }
+    const action = from ? (stage ? '临时移动 ' : '移动 ') + code(from) + ' → ' : '新建目录 ';
+    steps.push(steps.length + 1 + '. ' + action + code(to));
+    if (movable.delete(job)) {
+      originals.delete(key(row.id));
+      if (job.oldParent) {
+        job.oldParent.departures--;
+        check(job.oldParent);
+      }
+      if (job.successor && job.successor !== job.oldParent) check(job.successor);
+    }
+  }
+  if (remaining) throw Error('迁移顺序不完整，请拆分预演后重试。');
+  const warning = serial
+    ? '存在循环或相互依赖的迁移。执行前检查所有临时路径，若已占用，请先选取空闲临时名并同步替换后续步骤中的引用。'
+    : '先腾出被占用的目标路径，再执行依赖它的移动。';
+  return ['## 执行顺序', warning + '上方清单仅用于核对最终路径，按以下步骤执行一次。', steps.join('\n')];
+}
+
 /** Both clipboard and file output use exactly the same Markdown. */
 export function renderMarkdown(mode: ExportMode, rows: Row[], options: ExportOptions): string {
   const root = options.root.split(/[/\\]/).filter(Boolean).pop() || '工作区';
@@ -169,6 +267,8 @@ export function renderMarkdown(mode: ExportMode, rows: Row[], options: ExportOpt
   const requirements =
     options.requirements?.trim() ||
     '- 同步更新导入、引用和配置路径。\n- 保持原有行为，执行项目已有的类型检查和测试。';
+  const order = executionOrder(changes, rows, options.caseSensitive ?? true);
+  const sequence = order.length ? '按「执行顺序」逐步操作。' : '按原始路径与最终路径执行。';
   return (
     [
       '# 目录重构指令',
@@ -177,12 +277,15 @@ export function renderMarkdown(mode: ExportMode, rows: Row[], options: ExportOpt
       goal,
       '## 迁移清单',
       list,
+      ...order,
       '## 预演目标结构（仅变更及其上级目录）',
       tree(targetRows(changes, byId), root, true),
       '## 执行要求',
       requirements,
-      '以仓库根目录为基准，按原始路径与最终路径执行。目录中的例外项按各自去向处理。请勿覆盖已有文件，遇到路径冲突先停止并报告。',
-      '实际迁移后，同步更新 `.better-tree.json` 中对应的路径并保留已有说明。',
+      '以仓库根目录为基准，' + sequence + '目录中的例外项按各自去向处理。请勿覆盖已有文件，遇到路径冲突先停止并报告。',
+      order.length
+        ? '保留迁移前的 `.better-tree.json`，按原路径到最终路径的映射一次性更新说明，避免互换时覆盖原值。'
+        : '实际迁移后，同步更新 `.better-tree.json` 中对应的路径并保留已有说明。',
     ].join('\n\n') + '\n'
   );
 }

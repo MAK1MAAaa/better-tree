@@ -240,6 +240,15 @@ async function check(folder, token, passed) {
   passed.push('真实说明写入与并发保护');
 
   const before = snapshot(root);
+  await session.act({ type: 'rename', id: 'src/components', name: 'hooks' });
+  await session.act({ type: 'rename', id: 'src/hooks', name: 'components' });
+  const swap = await output('instructions');
+  assert.match(swap, /1\. 临时移动 `src\/components` → `\.better-tree-tmp-1`/);
+  assert.match(swap, /2\. 移动 `src\/hooks` → `src\/components`/);
+  assert.match(swap, /3\. 移动 `\.better-tree-tmp-1` → `src\/hooks`/);
+  assert.deepEqual(snapshot(root), before);
+  await session.history('reset');
+  passed.push('目录互换的临时路径和无覆盖执行顺序');
   const draft = await session.act({ type: 'create', id: '', parent: 'src/features', name: 'login' });
   await session.act({ type: 'move', ids: [form, hook], parent: draft });
   await session.act({ type: 'rename', id: draft, name: 'auth' });
