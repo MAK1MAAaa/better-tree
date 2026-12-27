@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const host = acquireVsCodeApi();
-  const $ = (id) => document.getElementById(id);
+  const $ = /** @type {PanelLookup} */ ((id) => document.getElementById(id));
   const paths = {
     pulse: 'M2 12h5l3-9 4 18 3-9h5',
     map: 'M3 3h18v18H3zM12 3v18M12 11h9M3 16h9',
@@ -58,7 +58,7 @@
       'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
       'aria-hidden': 'true',
-    }).forEach(([k, v]) => svg.setAttribute(k, v));
+    }).forEach(([k, v]) => svg.setAttribute(k, String(v)));
     path.setAttribute('d', paths[key] || paths.file);
     if (key === 'folder' || key === 'open') {
       path.setAttribute('fill', 'currentColor');
@@ -67,7 +67,8 @@
     svg.append(path);
     return svg;
   }
-  document.querySelectorAll('i[data-icon]').forEach((el) => el.append(icon(el.dataset.icon)));
+  document.querySelectorAll('i[data-icon]').forEach((el) => el.append(icon(el.getAttribute('data-icon'))));
+  /** @template {keyof HTMLElementTagNameMap} T @param {T} tag */
   function el(tag, cls, text) {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -83,6 +84,7 @@
     return b;
   }
   const previous = host.getState() || {};
+  /** @type {PanelState} */
   const state = { rows: [], roots: [], loaded: [], root: previous.root || '' };
   let view = previous.view || 'overview',
     scanId,
@@ -204,24 +206,27 @@
     viewport.addEventListener('keydown', (e) => treeKey(p, e));
     viewport.addEventListener('click', (e) => rowClick(p, e));
     viewport.addEventListener('dblclick', (e) => {
+      if (!(e.target instanceof Element)) return;
       const line = e.target.closest('.row'),
-        r = index.get(line?.dataset.id);
+        r = index.get(line?.getAttribute('data-id'));
       if (!r || e.target.closest('button,.chev')) return;
       if (e.target.closest('.description')) edit(r);
       else if (r.kind === 'directory') toggle(r.id);
       else if (r.kind === 'file') send('open', { id: r.id });
     });
     viewport.addEventListener('contextmenu', (e) => {
+      if (!(e.target instanceof Element)) return;
       const line = e.target.closest('.row');
-      if (!line) return;
+      if (!(line instanceof HTMLElement)) return;
       e.preventDefault();
       const r = index.get(line.dataset.id);
       if (!selected.has(r.id)) select(p, r.id, {});
       rowMenu(r, null, e);
     });
     viewport.addEventListener('pointerdown', (e) => {
+      if (!(e.target instanceof Element)) return;
       const line = e.target.closest('.row');
-      if (e.button !== 0 || !line || e.target.closest('button,.chev')) return;
+      if (e.button !== 0 || !(line instanceof HTMLElement) || e.target.closest('button,.chev')) return;
       const item = p.list[Number(line.dataset.index)];
       if (item.was && p.side === 'single') return;
       pointer = { x: e.clientX, y: e.clientY, id: item.r.id, view: p, pointerId: e.pointerId };
@@ -244,7 +249,7 @@
       if (e.clientY < rect.top + 22) container.scrollTop -= 14;
       else if (e.clientY > rect.bottom - 22) container.scrollTop += 14;
     }
-    if (line) {
+    if (line instanceof HTMLElement) {
       const pane = panes.find((p) => p.viewport === container);
       const item = pane?.list[Number(line.dataset.index)];
       if (!item) return;
@@ -653,7 +658,8 @@
     menu.style.left = Math.max(5, Math.min(x, innerWidth - menu.offsetWidth - 5)) + 'px';
     menu.style.top =
       Math.max(5, y + menu.offsetHeight < innerHeight ? y : (box?.top || y) - menu.offsetHeight - 4) + 'px';
-    menu.querySelector('button:not(:disabled)')?.focus();
+    const firstButton = menu.querySelector('button:not(:disabled)');
+    if (firstButton instanceof HTMLButtonElement) firstButton.focus();
   }
   function rowMenu(r, source, event) {
     popup(
@@ -674,11 +680,11 @@
     );
   }
   document.addEventListener('pointerdown', (e) => {
-    if (!menu.contains(e.target)) hideMenu();
+    if (e.target instanceof Node && !menu.contains(e.target)) hideMenu();
   });
   menu.onkeydown = (e) => {
-    const buttons = [...menu.querySelectorAll('button:not(:disabled)')];
-    const i = buttons.indexOf(document.activeElement);
+    const buttons = [...menu.querySelectorAll('button')].filter((b) => !b.disabled);
+    const i = buttons.findIndex((b) => b === document.activeElement);
     if (e.key === 'Escape') {
       hideMenu();
       menuSource?.focus();
@@ -705,6 +711,7 @@
     dialog.classList.toggle('large', large);
     dialog.showModal();
   }
+  /** @template {'input' | 'textarea' | 'select'} T @param {T} type */
   function field(title, type, value) {
     const label = el('label', '', title);
     const input = el(type);
@@ -724,7 +731,7 @@
         after?.();
       }
     });
-    dialog.dataset.job = id;
+    dialog.dataset.job = String(id);
   }
   function edit(r) {
     if (!editable(r)) return;
@@ -794,7 +801,7 @@
       const option = new Option(name, id);
       option.disabled =
         (id === 'subtree' && !actual(selectedId)) ||
-        (id === 'instructions' && (!edited().length || issues().length));
+        (id === 'instructions' && (!edited().length || !!issues().length));
       type.add(option);
     }
     type.value = mode;
@@ -810,9 +817,9 @@
       requirements = limits.value;
       remember();
       outputMode = type.value;
-      objective.parentNode.hidden = limits.parentNode.hidden = outputMode !== 'instructions';
+      objective.parentElement.hidden = limits.parentElement.hidden = outputMode !== 'instructions';
       pre.textContent = '正在整理…';
-      pre.dataset.seq = send('export', output('preview'));
+      pre.dataset.seq = String(send('export', output('preview')));
     };
     const debounce = () => {
       clearTimeout(previewTimer);
@@ -855,8 +862,8 @@
     const container = $('tray');
     const list = tray === 'issues' ? issues() : edited();
     if (!list.length) tray = '';
-    $('changes').setAttribute('aria-expanded', tray === 'changes');
-    $('conflicts').setAttribute('aria-expanded', tray === 'issues');
+    $('changes').setAttribute('aria-expanded', String(tray === 'changes'));
+    $('conflicts').setAttribute('aria-expanded', String(tray === 'issues'));
     container.hidden = !tray;
     if (!tray) return;
     const top = el('div', 'traytop', tray === 'issues' ? '待处理冲突' : '预演变更');
@@ -929,11 +936,11 @@
     if (prior === 'overview' && next !== prior) overview.close();
     view = next;
     dual = view === 'dual';
-    for (const [id, key] of Object.entries(tabs)) $(id).setAttribute('aria-pressed', view === key);
+    for (const [id, key] of Object.entries(tabs)) $(id).setAttribute('aria-pressed', String(view === key));
     $('overview').hidden = view !== 'overview';
     $('history').hidden = view !== 'history';
     $('treeArea').hidden = $('treeActions').hidden = !isTree();
-    $('expandAll').hidden = $('query').parentNode.hidden = $('export').hidden = view === 'history';
+    $('expandAll').hidden = $('query').parentElement.hidden = $('export').hidden = view === 'history';
     $('warning').hidden = view === 'history' || !state.warning;
     $('warning').textContent = state.warning || '';
     if (view === 'history') {
@@ -1021,7 +1028,7 @@
     if (view === 'overview') overview.update(state, $('query').value);
     else refresh();
   };
-  document.querySelectorAll('button[data-cmd]').forEach(
+  /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll('button[data-cmd]')).forEach(
     (b) =>
       (b.onclick = () => {
         const cmd = b.dataset.cmd;
@@ -1065,7 +1072,7 @@
       refresh();
       return;
     }
-    if (e.target.matches('input,textarea,select')) return;
+    if (e.target instanceof Element && e.target.matches('input,textarea,select')) return;
     const key = e.key.toLowerCase(),
       ctrl = e.metaKey || e.ctrlKey;
     if (ctrl && key === 'z') send(e.shiftKey ? 'redo' : 'undo');

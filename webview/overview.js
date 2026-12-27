@@ -91,6 +91,7 @@
   }
 
   window.createOverview = ({ container, icon, glyph, select, locate, open, describe }) => {
+    /** @template {keyof HTMLElementTagNameMap} T @param {T} tag */
     function make(tag, cls, text) {
       const node = document.createElement(tag);
       node.className = cls;
@@ -365,8 +366,10 @@
       }
       if (data) showSelection();
     }
+    /** @param {PointerEvent | FocusEvent} e */
     function hoverNode(e) {
-      const id = e.target.closest('[data-node]')?.dataset.node || '';
+      if (!(e.target instanceof Element)) return;
+      const id = e.target.closest('[data-node]')?.getAttribute('data-node') || '';
       if (hover !== id && data) {
         hover = id;
         inspect(id || chosen || scope);
@@ -379,8 +382,9 @@
       if (data) showSelection();
     });
     canvas.addEventListener('click', (e) => {
+      if (!(e.target instanceof Element)) return;
       const b = e.target.closest('[data-node]');
-      const node = data.nodes.get(b?.dataset.node);
+      const node = data.nodes.get(b?.getAttribute('data-node'));
       if (!node) return;
       if (node.dirs) return focus(node.id);
       canvas.querySelector('.map-selected')?.classList.remove('map-selected');
@@ -390,7 +394,8 @@
       showSelection();
     });
     canvas.addEventListener('dblclick', (e) => {
-      const node = data.nodes.get(e.target.closest('[data-node]')?.dataset.node);
+      if (!(e.target instanceof Element)) return;
+      const node = data.nodes.get(e.target.closest('[data-node]')?.getAttribute('data-node'));
       if (node?.kind === 'file') open(node.id);
     });
     new ResizeObserver(() => {

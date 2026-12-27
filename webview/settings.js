@@ -34,7 +34,7 @@
 
   window.createSettings = ({ $, send, button, icon, notify }) => {
     const panel = $('preferences');
-    const body = panel.querySelector('.pref-body');
+    const body = /** @type {HTMLElement} */ (panel.querySelector('.pref-body'));
     const rule = $('prefRule');
     const endpoint = $('prefEndpoint');
     const model = $('prefModel');
@@ -42,7 +42,8 @@
     const saveButton = $('prefSave');
     const reset = $('prefReset');
     const discard = $('prefDiscard');
-    const actions = panel.querySelector('.pref-actions');
+    const actions = /** @type {HTMLElement} */ (panel.querySelector('.pref-actions'));
+    const caseOptions = $('prefCase').querySelectorAll('button');
     const tabs = { directory: $('prefDirectory'), ai: $('prefAI') };
     let section, data, draft, resume, reading, saving, nextAction, clearKey = false;
     const picker = window.createModelPicker({ $, send, icon, settings: aiSettings, changed: update });
@@ -112,7 +113,7 @@
         clearFields();
         section = target;
         resume = analyze;
-        for (const [name, tab] of Object.entries(tabs)) tab.setAttribute('aria-pressed', name === section);
+        for (const [name, tab] of Object.entries(tabs)) tab.setAttribute('aria-pressed', String(name === section));
         $('directoryOptions').hidden = $('aiOptions').hidden = reset.hidden = true;
         $('prefLoading').hidden = false;
         body.scrollTop = 0;
@@ -131,7 +132,8 @@
         const item = button('', () => {
           if (scope !== name) leave(() => {
             selectScope(name);
-            $('prefScope').querySelector('[aria-pressed="true"]').focus();
+            const selected = $('prefScope').querySelector('[aria-pressed="true"]');
+            if (selected instanceof HTMLButtonElement) selected.focus();
           });
         }, name === 'user' ? 'user' : name === 'workspace' ? 'map' : 'folder');
         const label = document.createElement('span');
@@ -139,7 +141,7 @@
         label.textContent = text;
         item.append(label);
         item.title = text;
-        item.setAttribute('aria-pressed', name === scope);
+        item.setAttribute('aria-pressed', String(name === scope));
         return item;
       }));
       reset.querySelector('span').textContent = scope === 'user' ? '恢复默认' : '恢复继承';
@@ -169,8 +171,8 @@
         chip.append(label, remove);
         return chip;
       }));
-      for (const option of $('prefCase').children) {
-        option.setAttribute('aria-pressed', option.dataset.mode === draft.value('caseSensitive'));
+      for (const option of caseOptions) {
+        option.setAttribute('aria-pressed', String(option.dataset.mode === draft.value('caseSensitive')));
       }
       update();
     }
@@ -232,7 +234,7 @@
       $('prefLoading').hidden = true;
       if (section === 'directory') {
         $('directoryOptions').hidden = reset.hidden = false;
-        const auto = $('prefCase').firstElementChild;
+        const auto = caseOptions[0];
         auto.title = '当前系统' + (msg.autoSensitive ? '区分' : '忽略') + '大小写';
         selectScope(data.scopes.findLast((s) => Object.keys(data.values[s]).length) || 'user');
       } else {
@@ -290,7 +292,7 @@
     };
     panel.onkeydown = (e) => {
       if (e.key !== 'Enter' || e.isComposing || nextAction || saving) return;
-      if (e.target === rule || e.target.tagName === 'INPUT' || e.metaKey || e.ctrlKey) {
+      if (e.target instanceof HTMLInputElement || e.metaKey || e.ctrlKey) {
         e.preventDefault();
         if (e.target === rule && !e.metaKey && !e.ctrlKey) addRule();
         else save();
@@ -317,7 +319,7 @@
       rule.value = '';
       renderDirectory();
     };
-    for (const option of $('prefCase').children) {
+    for (const option of caseOptions) {
       option.onclick = () => {
         if (draft.value('caseSensitive') !== option.dataset.mode) draft.set('caseSensitive', option.dataset.mode);
         renderDirectory();
