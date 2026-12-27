@@ -3,7 +3,7 @@
   "displayName": "Better Tree",
   "description": "全项目结构地图、带用途说明的目录树、Git 提交前后对比与重构预演。",
   "version": "0.5.0",
-  "license": "UNLICENSED",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "https://github.com/MAK1MAAaa/better-tree.git"

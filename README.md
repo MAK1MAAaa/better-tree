@@ -139,3 +139,7 @@ npm run package
 - `npm run package` 生成本地安装包 `better-tree.vsix`。随后运行 `npm run test:host -- --installed --bench`，可在临时配置里验证该安装包并测量性能。
 
 GitHub Actions 在提交到 `main` 或向其发起拉取请求时，使用 Node.js 22 和 24 执行类型检查、ESLint、测试、依赖审计和 VSIX 内容核对。桌面宿主验收在本地单独运行。打包工具 `@vscode/vsce@4.1.1` 的 `minimatch` 依赖单独锁定到修复版本，升级打包工具时需复核此覆盖项。
+
+## 许可证
+
+Better Tree 采用 [MIT + No Capture License（MITNC-1.1）](LICENSE)，标识为 `LicenseRef-MITNC-1.1`。该许可允许查看源码，并在第 2 节规定了适用限制。使用和分发前请阅读完整条款。[上游版本说明](https://github.com/the-shop/mitnc/tree/8dea197056e82416279401cd7223d6ff8ad0f198)

@@ -7,7 +7,7 @@
   ".vscode/launch.json": "用 F5 启动扩展开发宿主",
   ".vscode/tasks.json": "调试前编译 TypeScript",
   ".vscodeignore": "限定 VSIX 只包含运行文件、说明和许可证",
-  "LICENSE": "项目版权与许可声明",
+  "LICENSE": "Better Tree 的 MITNC-1.1 许可条款和版权声明",
   "README.md": "安装、预演、导出和 AI 配置指南",
   "VALIDATION.md": "验收步骤、实测耗时和验证范围",
   "better-tree.vsix": "可直接安装的本地扩展包",
