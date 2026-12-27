@@ -19,18 +19,28 @@ const knownCredential =
 const uriWithPassword = /\b[a-z][a-z0-9+.-]{0,63}:\/\/[^/\s:@?#]*:[^/\s@?#]+@/i;
 // Match suffixes such as DB_PASSWORD, while retaining ordinary parameter types and comparisons.
 const credentialAssignment =
-  /(?:api[_-]?key|secret|password|access[_-]?token)["']?\s*(?:=(?!=|>)\s*|:\s*(?!(?:string|number|boolean|unknown|any)(?:\[\])?[ \t]*(?:[,;)}|\r\n]|$)))\S/i;
+  /(?:api[_-]?key|secret|password|token)["']?\s*(?:=(?!=|>)\s*|:\s*(?!(?:string|number|boolean|unknown|any)(?:\[\])?[ \t]*(?:[,;)}|\r\n]|$)))\S/i;
 
 function sensitiveText(value: string): boolean {
   return knownCredential.test(value) || uriWithPassword.test(value) || credentialAssignment.test(value);
 }
 
-export function allowedPath(path: string): boolean {
-  return (
-    !/[\\:\x00-\x1f\x7f]/.test(path) &&
-    !sensitiveText(path) &&
-    path.split('/').every((part) => part !== '' && part !== '.' && part !== '..' && !privatePath.test(part))
-  );
+const sourceFile = /\.(?:[cm]?[jt]sx?|vue|svelte|css|scss|sass|less|py|go|rs|java|kt|swift|rb|php|cs|cpp|c|h)$/i;
+
+export function allowedPath(path: string, kind: 'file' | 'directory' = 'file'): boolean {
+  if (/[\\:\x00-\x1f\x7f]/.test(path) || sensitiveText(path)) return false;
+  const parts = path.split('/');
+  const src = parts.indexOf('src');
+  const source = kind === 'file' && sourceFile.test(path);
+  return parts.every((part, i) => {
+    if (!part || part === '.' || part === '..') return false;
+    if (!privatePath.test(part)) return true;
+    // Only allow these module names inside source trees. Never admit data files
+    // or configuration merely because a parent directory contains source code.
+    if (src < 0 || i <= src) return false;
+    if (kind === 'file' && i === parts.length - 1) return source && /^tokens\.[^.]+$/i.test(part);
+    return (kind === 'directory' || source) && /^(?:tokens|secrets)$/i.test(part);
+  });
 }
 
 /** Extract declarations, never raw lines that could also contain a body or initializer. */
@@ -85,7 +95,7 @@ export function summarize(source: string): string {
 }
 
 export function analysisItem(entry: Entry, deep: boolean, data?: Uint8Array): AnalysisItem | undefined {
-  if (entry.error || entry.kind === 'link' || !allowedPath(entry.id)) return;
+  if (entry.error || entry.kind === 'link' || !allowedPath(entry.id, entry.kind)) return;
   const item: AnalysisItem = { path: entry.id, kind: entry.kind };
   if (entry.description && !sensitiveText(entry.description))
     item.description = entry.description.slice(0, 500);
@@ -141,18 +151,21 @@ export function parseSuggestions(content: string, items: AnalysisItem[]): Map<st
   }
   if (!Array.isArray(result?.items)) throw invalid;
   const suggestions = new Map<string, string>();
+  const seen = new Set<number>();
   for (const value of result.items) {
-    if (!Number.isInteger(value?.id) || typeof value?.description !== 'string') throw invalid;
+    if (!Number.isInteger(value?.id)) continue;
     const item = items[value.id - 1];
+    if (!item) continue;
+    // Ambiguous IDs cannot be trusted, even if one of the descriptions is valid.
+    if (seen.has(value.id)) {
+      suggestions.delete(item.path);
+      continue;
+    }
+    seen.add(value.id);
+    if (typeof value.description !== 'string') continue;
     const description = value.description.trim().replace(/\s+/g, ' ');
-    if (
-      !item ||
-      suggestions.has(item.path) ||
-      !description ||
-      description.length > 500 ||
-      sensitiveText(description)
-    )
-      throw invalid;
+    if (!description || description.length > 500 || /\p{Cc}/u.test(description) || sensitiveText(description))
+      continue;
     suggestions.set(item.path, description);
   }
   if (!suggestions.size) throw invalid;

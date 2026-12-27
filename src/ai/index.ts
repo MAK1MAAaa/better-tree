@@ -110,7 +110,7 @@ export async function saveAISettings(context: vscode.ExtensionContext, input: un
 }
 
 async function collectItem(root: vscode.Uri, entry: Entry, deep: boolean): Promise<AnalysisItem | undefined> {
-  if (entry.kind === 'link' || entry.error || !allowedPath(entry.id)) return;
+  if (entry.kind === 'link' || entry.error || !allowedPath(entry.id, entry.kind)) return;
   let uri = root;
   // Check every ancestor as well: an expanded directory could have been replaced by a link.
   const parts = entry.id.split('/');
@@ -251,8 +251,9 @@ export async function analyze(
         ]
       : [];
   });
+  const skipped = items.length - choices.length;
   const accepted = await vscode.window.showQuickPick(choices, {
-    title: '审阅 AI 说明 · 已生成 ' + choices.length + ' / ' + items.length + ' 项',
+    title: '审阅 AI 说明 · 已生成 ' + choices.length + ' 项' + (skipped ? '，已跳过 ' + skipped + ' 项' : ''),
     placeHolder: '勾选要保存的说明，未勾选的项目保持原样',
     canPickMany: true,
     ignoreFocusOut: true,

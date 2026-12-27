@@ -62,7 +62,7 @@
         const name = matches[i];
         const row = document.createElement('div');
         row.setAttribute('role', 'option');
-        row.setAttribute('aria-selected', name === input.value);
+        row.setAttribute('aria-selected', String(name === input.value));
         row.id = 'modelOption' + i;
         row.title = name;
         const label = document.createElement('span');

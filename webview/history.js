@@ -70,6 +70,7 @@
     return { rows, counts, positions };
   }
 
+  /** @type {Window['createHistoryView']} */
   function createHistoryView({ container, send, icon }) {
     const height = 34;
     const dateFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -78,6 +79,7 @@
       day: '2-digit',
     });
     const date = (iso) => (Number.isFinite(Date.parse(iso)) ? dateFormat.format(new Date(iso)) : iso);
+    /** @template {keyof HTMLElementTagNameMap} T @param {T} tag */
     const el = (tag, cls, text) => {
       const node = document.createElement(tag);
       if (cls) node.className = 'ht-' + cls;
@@ -203,12 +205,13 @@
     function renderTimeline(reveal = false) {
       const term = query.input.value.trim().toLowerCase();
       const fragment = document.createDocumentFragment();
+      /** @type {HTMLButtonElement | undefined} */
       let selected;
       commits.forEach((c, i) => {
         if (term && ![c.subject, c.author, c.hash].some((v) => v.toLowerCase().includes(term))) return;
         const b = button('commit', '', () => pick(i));
         b.title = clean(c.subject) + '\n' + clean(c.author) + ' · ' + c.date + '\n' + c.hash;
-        b.setAttribute('aria-current', i === current);
+        b.setAttribute('aria-current', String(i === current));
         if (i === current) selected = b;
         const meta = box('meta');
         meta.append(el('code', 'hash', short(c.hash)), span('date', date(c.date)));
@@ -269,8 +272,8 @@
       if (!data) return;
       const term = files.input.value;
       model = directoryRows(data, full, kind, term);
-      changesOnly.setAttribute('aria-pressed', !full);
-      everything.setAttribute('aria-pressed', full);
+      changesOnly.setAttribute('aria-pressed', String(!full));
+      everything.setAttribute('aria-pressed', String(full));
       summary.replaceChildren();
       for (const [key, label] of Object.entries(labels)) {
         const count = model.counts[key];
@@ -280,7 +283,7 @@
           renderComparison();
         });
         b.dataset.kind = key;
-        b.setAttribute('aria-pressed', key === kind);
+        b.setAttribute('aria-pressed', String(key === kind));
         b.disabled = !count;
         summary.append(b);
       }
@@ -332,7 +335,7 @@
       active = index;
       const change = data?.changes[index];
       for (const n of spacer.querySelectorAll('[data-change]'))
-        n.classList.toggle('linked', Number(n.dataset.change) === active);
+        n.classList.toggle('linked', Number(n.getAttribute('data-change')) === active);
       pair.hidden = !change;
       if (!change) return;
       pair.replaceChildren();
@@ -425,7 +428,7 @@
           const y = (s) =>
             Math.min(end - start + 1, Math.max(-1, model.positions[s].get(index) - start + 0.5)) * height;
           const curve = document.createElementNS(svg.namespaceURI, 'path');
-          curve.dataset.change = index;
+          curve.setAttribute('data-change', String(index));
           curve.classList.toggle('linked', active === index);
           curve.setAttribute('d', `M0,${y('before')} C32,${y('before')} 10,${y('after')} 42,${y('after')}`);
           svg.append(curve);

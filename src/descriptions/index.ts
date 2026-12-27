@@ -74,7 +74,9 @@ async function commit(root: vscode.Uri, transform: Transform): Promise<Descripti
     return current;
   }
 
-  const source = JSON.stringify(Object.fromEntries(current), null, 2) + '\n';
+  // An explicit property list keeps numeric filenames in path order too.
+  const paths = [...current.keys()].sort();
+  const source = JSON.stringify(Object.fromEntries(current), paths, 2) + '\n';
   const temporary = vscode.Uri.joinPath(root, `.better-tree.${randomUUID()}.tmp`);
   try {
     await fs.writeFile(temporary, new TextEncoder().encode(source));

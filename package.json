@@ -2,7 +2,8 @@
   "name": "better-tree",
   "displayName": "Better Tree",
   "description": "全项目结构地图、带用途说明的目录树、Git 提交前后对比与重构预演。",
-  "version": "0.4.0",
+  "version": "0.5.0",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "https://github.com/MAK1MAAaa/better-tree.git"
@@ -104,12 +105,12 @@
   },
   "scripts": {
     "compile": "tsc -p .",
-    "check": "tsc -p . --noEmit && node --check webview/app.js && node --check webview/overview.js && node --check webview/history.js && node --check webview/settings.js && node --check webview/models.js",
+    "check": "tsc -p . --noEmit && tsc -p tsconfig.webview.json",
     "lint": "eslint src webview tests scripts",
     "test": "npm run compile && node --test tests/*.test.js",
     "test:host": "npm run compile && node scripts/host-test.js",
     "vscode:prepublish": "npm run compile",
-    "package": "vsce package --no-dependencies --allow-missing-repository --skip-license --out better-tree.vsix"
+    "package": "vsce package --no-dependencies --out better-tree.vsix"
   },
   "devDependencies": {
     "@types/node": "22.20.1",
@@ -117,6 +118,11 @@
     "@vscode/vsce": "4.1.1",
     "eslint": "9.39.2",
     "typescript": "5.9.3",
-    "typescript-eslint": "8.52.0"
+    "typescript-eslint": "8.77.0"
+  },
+  "overrides": {
+    "@vscode/vsce@4.1.1": {
+      "minimatch": "11.0.27"
+    }
   }
 }

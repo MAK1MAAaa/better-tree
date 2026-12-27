@@ -525,6 +525,7 @@ export class Review {
     return renderMarkdown(mode, rows, {
       ...options,
       root: this.folder.name,
+      caseSensitive: this.sensitive,
       excludes: ['.git', 'node_modules', '.better-tree.json', ...this.excludes],
     });
   }

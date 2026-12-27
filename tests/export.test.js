@@ -107,3 +107,64 @@ test('Markdown 特殊文件名、换行及读取错误不会破坏结构或暴�
   assert.doesNotMatch(md, /\/tmp|^# 标题/m);
   assert.match(renderMarkdown('changes', rows, options), /````中 文```\.ts````/);
 });
+
+const rename = (id, name) => ({ type: 'rename', id, name });
+function steps(rows, caseSensitive = true) {
+  return renderMarkdown('instructions', rows, { ...options, caseSensitive })
+    .split('\n')
+    .filter((line) => /^\d+\. /.test(line));
+}
+
+test('互换使用一个空闲临时名，避开现有和预演路径，只在指令中出现', () => {
+  const rows = project(
+    ['a.ts', 'b.ts', '.better-tree-tmp-1'].map((id) => ({ id, kind: 'file' })),
+    [rename('a.ts', 'b.ts'), rename('b.ts', 'a.ts'), { type: 'create', parent: '', id: '/new', name: '.better-tree-tmp-2' }],
+    true
+  );
+  const md = renderMarkdown('instructions', rows, options);
+  assert.match(md, /循环/);
+  assert.match(md, /请勿覆盖/);
+  assert.deepEqual(steps(rows).filter((s) => s.includes('.ts')).map((s) => s.slice(3)), [
+    '临时移动 `a.ts` → `.better-tree-tmp-3`',
+    '移动 `b.ts` → `a.ts`',
+    '移动 `.better-tree-tmp-3` → `b.ts`',
+  ]);
+  assert.doesNotMatch(renderMarkdown('changes', rows, options), /tmp-3/);
+});
+
+test('文件三环和目录互换可逐步执行，大小写规则生效，非循环依赖无需临时名', () => {
+  const names = ['a', 'b', 'c', 'dir1', 'dir2', 'x', 'y', 'UP'];
+  const targets = ['b', 'c', 'a', 'dir2', 'dir1', 'y', 'z', 'up'];
+  const rows = project(names.map((id) => ({ id, kind: id.startsWith('dir') ? 'directory' : 'file' })),
+    names.map((id, i) => rename(id, targets[i])), false);
+  const files = new Map(names.map((id) => [id.toLowerCase(), id]));
+  for (const step of steps(rows, false)) {
+    const [, src, dest] = /`([^`]+)` → `([^`]+)`/.exec(step);
+    assert.ok(files.has(src.toLowerCase()));
+    assert.ok(!files.has(dest.toLowerCase()));
+    files.set(dest.toLowerCase(), files.get(src.toLowerCase()));
+    files.delete(src.toLowerCase());
+  }
+  assert.deepEqual(targets.map((name) => files.get(name)), names);
+  assert.equal(steps(rows, false).length, 11);
+  assert.equal(steps(rows, true).length, 10);
+});
+
+test('父目录改名和子项互换时使用正确路径，不泄漏中间虚拟 ID', () => {
+  const rows = project(entries, [rename('form', 'forms'), rename('form/登录.tsx', 'other.ts'), rename('form/other.ts', '登录.tsx')], true);
+  const order = steps(rows).join('\n');
+  assert.match(order, /临时移动/);
+  assert.match(order, /`form` → `forms`/);
+  assert.match(order, /forms\/登录\.tsx/);
+  assert.match(order, /forms\/other\.ts/);
+});
+
+test('仅有依赖链时从空闲目标开始，路径按 Markdown 规则转义', () => {
+  const rows = project(
+    ['a', 'b'].map((id) => ({ id, kind: 'file' })),
+    [rename('a', 'b'), rename('b', 'c`d')],
+    true
+  );
+  assert.deepEqual(steps(rows), ['1. 移动 `b` → ``c`d``', '2. 移动 `a` → `b`']);
+  assert.doesNotMatch(renderMarkdown('instructions', rows, options), /临时|循环/);
+});

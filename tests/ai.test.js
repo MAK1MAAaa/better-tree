@@ -71,7 +71,27 @@ test('敏感路径、越界、链接、二进制和大文件不会进入请求',
   assert.throws(() => buildRequest('test', [{ ...item, source: '测'.repeat(40000) }]), /96 KiB/);
 });
 
+test('允许源码目录下的设计令牌和凭据处理模块，仍过滤凭据文件和敏感源码', () => {
+  for (const id of ['src/tokens', 'src/secrets', 'packages/ui/src/tokens/colors']) {
+    assert.equal(analysisItem({ id, kind: 'directory' }, false).path, id);
+  }
+  for (const id of ['src/tokens.ts', 'src/tokens/theme.css', 'src/secrets/index.ts', 'ui/src/tokens/colors.ts']) {
+    const file = { ...entry, id };
+    assert.equal(analysisItem(file, false, data).path, id);
+    assert.equal(analysisItem(file, true, data).source, source);
+    assert.equal(analysisItem(file, true, Buffer.from("const token = 'test-value'")), undefined);
+  }
+  for (const id of [
+    'src/secrets/production.yml', 'src/tokens.json', 'src/tokens/cache.json', 'src/tokens',
+    'src/secrets/.env', 'src/secrets/password.ts', 'src/secrets/private.key', 'src/secrets/token',
+    'src/tokens/foo.pem', '.aws/src/tokens.ts', 'tokens/production.ts', 'secrets/src/helper.ts',
+  ]) assert.equal(analysisItem({ ...entry, id }, true, data), undefined, id);
+});
+
 for (const credential of [
+  'TOKEN=xxx',
+  'AUTH_TOKEN: xxx',
+  '{"token": "xxx"}',
   'DB_PASSWORD=xxx',
   'password: xxx',
   'postgres://用户:密码@主机/db',
@@ -121,6 +141,26 @@ test('AI 只能按编号提出候选说明，不能指定任意路径、重复�
     '{"items":[{"id":1,"description":"-----BEGIN PRIVATE KEY-----"}]}',
   ])
     assert.throws(() => parseSuggestions(response, [item]), /未返回有效/);
+});
+
+test('逐项跳过非法返回和歧义编号，保留唯一有效的建议', () => {
+  const third = { ...item, path: 'third.ts' };
+  for (const bad of [
+    null,
+    { id: 2, description: '' },
+    { id: 2, description: ' '.repeat(8) },
+    { id: 2, description: 1 },
+    { id: 2, description: 'x'.repeat(501) },
+    { id: '2', description: '非法编号' },
+    { id: 42, description: '任意文件', path: '../secret' },
+    { id: 2, description: 'DB_PASSWORD=xxx' },
+    { id: 2, description: 'a\u0000b' },
+  ]) {
+    const items = [
+      { id: 1, description: '冲突一' }, bad, { id: 3, description: '保留' }, { id: 1, description: '冲突二' },
+    ];
+    assert.deepEqual([...parseSuggestions(JSON.stringify({ items }), [folder, item, third])], [[third.path, '保留']]);
+  }
 });
 
 test('地址仅允许 HTTPS 或本机回环 HTTP，拒绝地址中的凭据和查询参数', () => {
@@ -405,6 +445,11 @@ test('扩展仅在可信工作区和人工确认后请求，按服务隔离密�
         if (confirm === 'preview') return items[0];
         return confirm ? items.find((item) => item.label.startsWith('发送 ')) : undefined;
       }
+      if (requests.length === 2) {
+        assert.match(options.title, /已跳过 1 项/);
+        assert.deepEqual(items.map((option) => option.label), ['extra.ts']);
+        return items;
+      }
       assert.equal(items[0].picked, false);
       assert.equal(items[1].picked, true);
       return [items[1]];
@@ -417,7 +462,7 @@ test('扩展仅在可信工作区和人工确认后请求，按服务隔离密�
     requests.push({ url, init });
     const content = JSON.stringify({
       items: [
-        { id: 1, description: '新建议' },
+        { id: 1, description: requests.length === 2 ? '' : '新建议' },
         { id: 2, description: '采纳说明' },
       ],
     });
@@ -444,9 +489,10 @@ test('扩展仅在可信工作区和人工确认后请求，按服务隔离密�
   assert.doesNotMatch(requests[0].init.body, /SECRET_MARKER|FAKE_MARKER|BODY_NOT_SHARED|link\/auth/);
   await saveAISettings(context, { endpoint: 'http://localhost:8000/v1', model: 'other', keyAction: 'keep' });
   let validate;
-  await analyze(context, root, entries, true, (check) => {
+  const partial = await analyze(context, root, entries, true, (check) => {
     validate = check;
   });
+  assert.deepEqual([...partial], [['extra.ts', '采纳说明']]);
   assert.equal(requests[1].url, 'http://localhost:8000/v1/chat/completions');
   assert.equal(requests[1].init.headers.Authorization, undefined);
   assert.match(requests[1].init.body, /BODY_NOT_SHARED/);

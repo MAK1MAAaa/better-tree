@@ -1,6 +1,6 @@
 const ts = require('typescript-eslint');
 module.exports = [
-  ...ts.configs.recommended.map((rule) => ({ ...rule, files: ['src/**/*.ts'] })),
+  ...ts.configs.recommended.map((rule) => ({ ...rule, files: ['src/**/*.ts', 'webview/**/*.d.ts'] })),
   {
     files: ['**/*.js', '**/*.ts'],
     rules: {
