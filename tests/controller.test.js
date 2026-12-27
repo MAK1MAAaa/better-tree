@@ -62,6 +62,7 @@ function openController(t, root, destination, command = 'betterTree.open') {
     RelativePattern: class RelativePattern {},
     ViewColumn: { Active: 1 },
     ProgressLocation: { Notification: 15 },
+    QuickPickItemKind: { Separator: -1 },
     commands: {
       registerCommand(id, fn) {
         commands.set(id, fn);
@@ -238,4 +239,133 @@ test('Webview 消息经扩展宿主导出 Markdown，冲突时不写出指令', 
   assert.match(clipboard.at(-1), /target\/AccountLogin\.tsx/);
   assert.equal(await fs.readFile(path.join(root.fsPath, id), 'utf8'), '// 登录表单\n');
   assert.equal(await fs.readFile(path.join(root.fsPath, 'target', 'Login.tsx'), 'utf8'), '// 已有文件');
+});
+
+test('迁移确认绑定当前草稿，拒绝过期请求，成功后只留下真实节点', async (t) => {
+  const root = await fixture(t, { 'a.ts': '// 示例', 'lib': null });
+  const { send, messages, rows } = openController(t, root);
+  const draftId = () => messages.findLast((m) => m.type === 'state').draftId;
+  await send('ready');
+  const stale = draftId();
+  await send('act', { action: { type: 'move', ids: ['a.ts'], parent: 'lib' } });
+  const current = draftId();
+  await fs.rename(path.join(root.fsPath, 'a.ts'), path.join(root.fsPath, 'lib/a.ts'));
+  await send('refresh');
+  await assert.rejects(send('confirmMigration', { draftId: stale }), /预演已变化/);
+  assert.ok(rows().some((r) => r.conflict));
+  await send('confirmMigration', { draftId: current });
+  assert.deepEqual(rows().map((r) => r.id).sort(), ['lib', 'lib/a.ts']);
+  assert.ok(!rows().some((r) => r.conflict || r.change));
+  assert.deepEqual(await fs.readdir(root.fsPath), ['lib']);
+});
+
+async function analysisFixture(t) {
+  const id = 'entry.ts';
+  const root = await fixture(t, { [id]: '// 入口文件' });
+  const { send, rows } = openController(t, root);
+  await send('ready');
+  await send('saveSettings', {
+    section: 'ai',
+    settings: { endpoint: 'https://fixture.example/v1', model: 'example', keyAction: 'keep' },
+  });
+  vscode.window.withProgress = (_, run) => run({}, { onCancellationRequested: () => ({ dispose() {} }) });
+  const confirmation = Promise.withResolvers();
+  const network = Promise.withResolvers();
+  const review = Promise.withResolvers();
+  vscode.window.showQuickPick = (choices, options) =>
+    new Promise((resolve) => {
+      if (options.canPickMany) review.resolve(() => resolve(choices));
+      else confirmation.resolve(() => resolve(choices.find((item) => /^发送 \d+ 项/.test(item.label))));
+    });
+  const fetcher = t.mock.method(globalThis, 'fetch', () =>
+    new Promise((resolve) => {
+      const content = JSON.stringify({ items: [{ id: 1, description: '建议说明' }] });
+      network.resolve(() => resolve(Response.json({ choices: [{ message: { content } }] })));
+    })
+  );
+  const analysis = send('analyze', { ids: [id], deep: true });
+  return {
+    send,
+    rows,
+    root,
+    id,
+    analysis,
+    fetcher,
+    confirm: await confirmation.promise,
+    respond: network.promise,
+    accept: review.promise,
+    notes: path.join(root.fsPath, '.better-tree.json'),
+  };
+}
+
+test('AI 等待确认、网络和采纳时仍可操作目录，预演改变后拒绝写入', { timeout: 5000 }, async (t) => {
+  const { send, rows, id, analysis, confirm, respond, accept, notes } = await analysisFixture(t);
+  await send('act', { action: { type: 'rename', id, name: 'new.ts' } });
+  assert.equal(rows()[0].path, 'new.ts');
+  confirm();
+  const reply = await respond;
+  await send('refresh');
+  reply();
+  const save = await accept;
+  await send('expand', { ids: [] });
+  save();
+  await assert.rejects(analysis, /预演|已变化/);
+  await assert.rejects(fs.stat(notes), { code: 'ENOENT' });
+});
+
+test('AI 写回前检查未触发文件监听的同路径源码变化', { timeout: 5000 }, async (t) => {
+  const { root, id, analysis, confirm, respond, accept, notes } = await analysisFixture(t);
+  confirm();
+  (await respond)();
+  const save = await accept;
+  await fs.writeFile(path.join(root.fsPath, id), '// 其他文件');
+  save();
+  await assert.rejects(analysis, /变化/);
+  await assert.rejects(fs.stat(notes), { code: 'ENOENT' });
+});
+
+test('AI 分析中切换工作区不会写入旧仓库', { timeout: 5000 }, async (t) => {
+  const { send, analysis, confirm, respond, accept, notes } = await analysisFixture(t);
+  confirm();
+  (await respond)();
+  const save = await accept;
+  const other = await fixture(t, {});
+  vscode.workspace.workspaceFolders.push({ name: 'other', uri: other, index: 1 });
+  await send('root', { root: other.toString() });
+  save();
+  await assert.rejects(analysis, /工作区|已取消/);
+  await assert.rejects(fs.stat(notes), { code: 'ENOENT' });
+});
+
+test('切换仓库后确认旧分析请求也不会发送项目内容', { timeout: 5000 }, async (t) => {
+  const { send, analysis, confirm, fetcher } = await analysisFixture(t);
+  const other = await fixture(t, {});
+  vscode.workspace.workspaceFolders.push({ name: 'other', uri: other, index: 1 });
+  await send('root', { root: other.toString() });
+  confirm();
+  await assert.rejects(analysis, /工作区|已取消/);
+  assert.equal(fetcher.mock.callCount(), 0);
+});
+
+test('AI 等待采纳时人工说明可立即保存，迟到的建议不会覆盖人工编辑', { timeout: 5000 }, async (t) => {
+  const { send, analysis, confirm, respond, accept, notes, id } = await analysisFixture(t);
+  confirm();
+  (await respond)();
+  const save = await accept;
+  await send('edit', { id, before: '', value: '人工说明' });
+  save();
+  await assert.rejects(analysis, /说明已变化/);
+  assert.deepEqual(JSON.parse(await fs.readFile(notes, 'utf8')), { [id]: '人工说明' });
+});
+
+test('AI 分析中刷新未修改的文件仍能保存结果', { timeout: 5000 }, async (t) => {
+  const { send, analysis, confirm, respond, accept, notes, id, rows } = await analysisFixture(t);
+  confirm();
+  (await respond)();
+  const save = await accept;
+  await send('refresh');
+  save();
+  await analysis;
+  assert.deepEqual(JSON.parse(await fs.readFile(notes, 'utf8')), { [id]: '建议说明' });
+  assert.equal(rows()[0].description, '建议说明');
 });

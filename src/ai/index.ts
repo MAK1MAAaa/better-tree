@@ -132,19 +132,19 @@ async function confirmRequest(
   deep: boolean,
   skipped: number
 ): Promise<boolean> {
-  const title =
-    (deep ? '深度分析 · 含完整源码' : '摘要分析') + ' · ' + settings.endpoint + ' · ' + settings.model;
-  const count =
-    items.length + ' 项' + (skipped ? '，已跳过 ' + skipped + ' 项（敏感、不可读、链接或超限）' : '');
-  const send = { label: '发送 ' + items.length + ' 项', detail: title };
+  const mode = deep ? '深度分析 · 含完整源码' : '摘要分析';
+  const target = settings.endpoint + ' · ' + settings.model;
+  const count = '将发送 ' + items.length + ' 项，已跳过 ' + skipped + ' 项';
+  const title = [mode, count, target].join(' · ');
+  const send = { label: '发送 ' + items.length + ' 项', detail: target };
   const choice = await vscode.window.showQuickPick(
     [
-      { label: '查看完整请求内容', detail: count },
+      { label: '查看完整请求内容', detail: count + (skipped ? '（敏感、不可读、链接或超限）' : '') },
       send,
       { label: '发送清单', kind: vscode.QuickPickItemKind.Separator },
       ...items.map((item) => ({
         label: item.path,
-        description: item.kind === 'directory' ? '目录' : '文件',
+        description: item.kind === 'directory' ? '目录' : deep ? '完整源码' : '文件摘要',
       })),
     ],
     { title, placeHolder: '选择发送或查看内容，Esc 取消', ignoreFocusOut: true }
@@ -160,7 +160,7 @@ async function confirmRequest(
   try {
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: true });
     const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
-    const answer = await vscode.window.showInformationMessage(title + ' · ' + count, '确认发送', '取消');
+    const answer = await vscode.window.showInformationMessage(title, '确认发送', '取消');
     if (tab?.input instanceof vscode.TabInputText && tab.input.uri.toString() === uri.toString()) {
       await vscode.window.tabGroups.close(tab, true).then(undefined, () => {});
     }
@@ -178,9 +178,15 @@ export async function analyze(
   context: vscode.ExtensionContext,
   root: vscode.Uri,
   entries: Entry[],
-  deep: boolean
+  deep: boolean,
+  onValidate?: (validate: () => Promise<void>) => void,
+  signal?: AbortSignal
 ): Promise<Map<string, string>> {
-  checkTrust();
+  function checkActive() {
+    if (signal?.aborted) throw new vscode.CancellationError();
+    checkTrust();
+  }
+  checkActive();
   if (!entries.length || entries.length > maxEntries)
     throw new Error('每次请选择 1 至 ' + maxEntries + ' 项（含目录及后代）。');
   const settings = context.globalState.get<Settings>(settingsKey);
@@ -193,9 +199,20 @@ export async function analyze(
   }
   if (!items.length) throw new Error('未找到可发送的项目，已跳过敏感、不可读、过大、二进制文件和符号链接。');
   const body = buildRequest(settings.model, items);
+  // The caller runs this inside the write queue after the user has reviewed the suggestions.
+  onValidate?.(async () => {
+    checkActive();
+    for (const item of items) {
+      const entry = entries.find((candidate) => candidate.id === item.path);
+      const current = entry && (await collectItem(root, entry, deep).catch(() => undefined));
+      if (!current || JSON.stringify(current) !== JSON.stringify(item))
+        throw new Error('分析期间源内容已变化，请重新分析。');
+    }
+  });
+  checkActive();
   if (!(await confirmRequest(settings, items, body, deep, entries.length - items.length))) return new Map();
+  checkActive();
   const key = await readKey(context, endpoint);
-  checkTrust();
   const content = await vscode.window.withProgress(
     {
       location: vscode.ProgressLocation.Notification,
@@ -203,11 +220,14 @@ export async function analyze(
       cancellable: true,
     },
     async (_, token) => {
+      checkActive();
       const abort = new AbortController();
       const subscription = token.onCancellationRequested(() => abort.abort());
       try {
-        return await requestCompletion(endpoint, key, body, abort.signal);
+        const active = signal ? AbortSignal.any([abort.signal, signal]) : abort.signal;
+        return await requestCompletion(endpoint, key, body, active);
       } catch (error) {
+        checkActive();
         if (token.isCancellationRequested) return undefined;
         throw error;
       } finally {
@@ -215,6 +235,7 @@ export async function analyze(
       }
     }
   );
+  checkActive();
   if (!content) return new Map();
   const suggestions = parseSuggestions(content, items);
   const choices = items.flatMap((item) => {
@@ -236,6 +257,6 @@ export async function analyze(
     canPickMany: true,
     ignoreFocusOut: true,
   });
-  checkTrust();
+  checkActive();
   return new Map((accepted ?? []).map((item) => [item.label, item.detail]));
 }

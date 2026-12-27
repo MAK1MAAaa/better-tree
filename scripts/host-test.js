@@ -40,8 +40,16 @@ try {
     '--user-data-dir=' + path.join(temp, 'profile'),
     '--extensions-dir=' + path.join(temp, 'extensions'),
   ];
-  const run = (args) =>
-    spawnSync(cli, [...profile, ...args], { cwd: project, env, stdio: 'inherit', timeout: 120000 });
+  const run = (args, executable = cli) => {
+    const result = spawnSync(executable, [...profile, ...args], {
+      cwd: project,
+      env,
+      stdio: executable === cli ? 'inherit' : 'pipe',
+      timeout: 120000,
+    });
+    if (result.status !== 0 && result.stderr) process.stderr.write(result.stderr);
+    return result;
+  };
   const installed = process.argv.includes('--installed');
   let driver = project;
   if (installed) {
@@ -66,19 +74,26 @@ try {
   } else {
     delete env.BETTER_TREE_INSTALLED;
   }
-  const result = run([
-    repo,
-    '--new-window',
-    '--wait',
-    ...(installed ? [] : ['--disable-extensions']),
-    '--disable-workspace-trust',
-    '--skip-welcome',
-    '--skip-release-notes',
-    '--disable-telemetry',
-    '--disable-updates',
-    '--extensionDevelopmentPath=' + driver,
-    '--extensionTestsPath=' + path.join(project, 'tests/host/index.js'),
-  ]);
+  // On macOS the CLI can keep waiting for its window marker after the test host
+  // has exited successfully. Wait for the isolated application process directly.
+  const macHost = '/Applications/Visual Studio Code.app/Contents/MacOS/Code';
+  const host = cli === macCLI && fs.existsSync(macHost) ? macHost : cli;
+  const result = run(
+    [
+      repo,
+      '--new-window',
+      ...(host === cli ? ['--wait'] : []),
+      ...(installed ? [] : ['--disable-extensions']),
+      '--disable-workspace-trust',
+      '--skip-welcome',
+      '--skip-release-notes',
+      '--disable-telemetry',
+      '--disable-updates',
+      '--extensionDevelopmentPath=' + driver,
+      '--extensionTestsPath=' + path.join(project, 'tests/host/index.js'),
+    ],
+    host
+  );
   if (result.error) throw result.error;
   // A successful CLI launch by itself does not prove that the extension tests ran.
   const report = path.join(temp, 'result.json');

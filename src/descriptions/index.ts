@@ -55,33 +55,31 @@ function checkWritable(file: vscode.Uri): void {
   }
 }
 
-async function commit(root: vscode.Uri, base: Descriptions, updates: Descriptions): Promise<Descriptions> {
+type Transform = (current: ReadonlyMap<string, string>) => Descriptions | Promise<Descriptions>;
+
+async function commit(root: vscode.Uri, transform: Transform): Promise<Descriptions> {
   const file = vscode.Uri.joinPath(root, filename);
   checkWritable(file);
   const before = await sourceOf(file, true);
-  const current: Descriptions = before === undefined ? new Map() : parse(before);
-  let changed = false;
-  for (const [id, value] of updates) {
-    if (!validRelativePath(id) || typeof value !== 'string') throw new Error('用途说明或记录路径无效。');
-    if (current.get(id) === (value || undefined)) continue;
-    if (current.get(id) !== base.get(id)) {
-      throw new Error(`${id} 的说明已被其他人修改。请重新读取并核对内容，再提交编辑。`);
+  const previous = before === undefined ? new Map<string, string>() : parse(before);
+  const current = await transform(previous);
+  const verify = async () => {
+    if ((await sourceOf(file, true)) !== before) {
+      throw new Error(`${filename} 刚刚发生变化。请重新读取并核对内容，再提交编辑。`);
     }
-    if (value) current.set(id, value);
-    else current.delete(id);
-    changed = true;
+    checkWritable(file);
+  };
+  if (previous.size === current.size && [...current].every(([id, value]) => previous.get(id) === value)) {
+    await verify();
+    return current;
   }
-  if (!changed) return current;
 
   const source = JSON.stringify(Object.fromEntries(current), null, 2) + '\n';
   const temporary = vscode.Uri.joinPath(root, `.better-tree.${randomUUID()}.tmp`);
   try {
     await fs.writeFile(temporary, new TextEncoder().encode(source));
     // Recheck after the temporary write so a concurrent external edit is preserved.
-    if ((await sourceOf(file, true)) !== before) {
-      throw new Error(`${filename} 刚刚发生变化。请重新读取并核对内容，再提交编辑。`);
-    }
-    checkWritable(file);
+    await verify();
     await fs.rename(temporary, file, { overwrite: before !== undefined });
   } catch (error) {
     try {
@@ -97,22 +95,32 @@ async function commit(root: vscode.Uri, base: Descriptions, updates: Description
 // Serialise saves in each workspace without penalising independent workspace roots.
 const pending = new Map<string, Promise<Descriptions>>();
 
-export async function saveDescriptions(
-  root: vscode.Uri,
-  base: Descriptions,
-  updates: Descriptions
-): Promise<Descriptions> {
+export async function updateDescriptions(root: vscode.Uri, transform: Transform): Promise<Descriptions> {
   const key = root.toString();
   const previous = pending.get(key);
-  const initial = new Map(base);
-  const changes = new Map(updates);
-  const next = (previous?.catch(() => undefined) ?? Promise.resolve()).then(() =>
-    commit(root, initial, changes)
-  );
+  const next = (previous?.catch(() => undefined) ?? Promise.resolve()).then(() => commit(root, transform));
   pending.set(key, next);
   try {
     return await next;
   } finally {
     if (pending.get(key) === next) pending.delete(key);
   }
+}
+
+export function saveDescriptions(root: vscode.Uri, base: Descriptions, updates: Descriptions) {
+  const initial = new Map(base);
+  const changes = new Map(updates);
+  return updateDescriptions(root, (current) => {
+    const result = new Map(current);
+    for (const [id, value] of changes) {
+      if (!validRelativePath(id) || typeof value !== 'string') throw new Error('用途说明或记录路径无效。');
+      if (current.get(id) === (value || undefined)) continue;
+      if (current.get(id) !== initial.get(id)) {
+        throw new Error(`${id} 的说明已被其他人修改。请重新读取并核对内容，再提交编辑。`);
+      }
+      if (value) result.set(id, value);
+      else result.delete(id);
+    }
+    return result;
+  });
 }

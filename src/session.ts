@@ -5,6 +5,7 @@ import { readLevel, walk, extract, assertCurrent } from './workspace';
 import { exclusionFilter } from './workspace/paths';
 import { readDescriptions, saveDescriptions } from './descriptions';
 import { project } from './preview';
+import { migrateDescriptions } from './migration';
 import { maxEntries } from './ai/content';
 import { renderMarkdown } from './export';
 
@@ -53,6 +54,7 @@ export class Review {
   private readonly readErrors = new Map<string, string>();
   private readonly notes = new Map<string, string>();
   private readonly steps: Action[] = [];
+  private draftId: string = randomUUID();
   private cursor = 0;
   private storeError = '';
   private descriptions = new Map<string, string>();
@@ -93,6 +95,7 @@ export class Review {
   }
 
   private async persist() {
+    this.draftId = randomUUID();
     const originals: Entry[] = [];
     for (const id of referenced(this.steps)) {
       const entry = this.entries.get(id);
@@ -128,6 +131,7 @@ export class Review {
       loaded: [...this.groups.keys()],
       allLoaded: this.allLoaded,
       version: this.version,
+      draftId: this.draftId,
       undo: this.cursor > 0,
       redo: this.steps.length > this.cursor,
       warning: this.storeError || this.readErrors.get('') || '',
@@ -355,14 +359,45 @@ export class Review {
     return action.type === 'create' ? action.id : undefined;
   }
 
+  private clearDraft() {
+    this.steps.length = this.cursor = 0;
+    this.notes.clear();
+    for (const id of this.missing) this.entries.delete(id);
+    this.missing.clear();
+    this.occupied.clear();
+  }
+
+  async confirmMigration(draftId = this.draftId) {
+    if (draftId !== this.draftId) throw Error('预演已变化，请重新核对迁移清单。');
+    // Real destinations may already appear alongside missing originals after a refresh.
+    // Replay only the nodes referenced by the active steps, excluding redo history.
+    const active = this.active;
+    const originals = [...referenced(active)].map((id) => {
+      const entry = this.entries.get(id);
+      if (!entry) throw Error('原始节点缺失，请重新核对预演。');
+      return entry;
+    });
+    const plan = project(originals, active, this.sensitive);
+    this.descriptions = await migrateDescriptions(this.root, plan, this.notes, this.sensitive);
+    this.storeError = '';
+    this.version++;
+    await this.state.update(this.key, undefined);
+    this.clearDraft();
+    this.draftId = randomUUID();
+    this.generation++;
+    this.extracted.clear();
+    const levels = new Set(this.groups.keys());
+    for (const row of plan) {
+      for (let id = dirname(row.path); !levels.has(id); id = dirname(id)) levels.add(id);
+    }
+    await this.reload(levels);
+  }
+
   async history(command: 'undo' | 'redo' | 'reset') {
     if (command === 'undo' && this.cursor) this.cursor--;
     if (command === 'redo' && this.cursor < this.steps.length) this.cursor++;
     if (command === 'reset') {
-      this.steps.length = this.cursor = 0;
-      this.notes.clear();
-      for (const id of this.missing) this.entries.delete(id);
-      this.missing.clear();
+      this.clearDraft();
       await this.recheck(true);
     }
     this.version++;
@@ -401,8 +436,14 @@ export class Review {
     this.version++;
   }
 
-  async analyze(ids: string[], deep: boolean, run: (input: Entry[]) => Promise<Map<string, string>>) {
+  async analyze(
+    ids: string[],
+    deep: boolean,
+    run: (input: Entry[]) => Promise<Map<string, string>>,
+    schedule: (save: () => Promise<void>) => Promise<void> = (save) => save()
+  ) {
     const base = this.descriptions;
+    const draft = this.draftId;
     const selected = new Map<string, Entry>();
     const add = (item: Entry) => {
       if (item.kind === 'link' || item.error || selected.has(item.id)) return;
@@ -426,12 +467,18 @@ export class Review {
     }
     if (!selected.size) throw Error('没有可以分析的文件。');
     const updates = await run([...selected.values()]);
-    for (const id of updates.keys()) {
-      const target = selected.get(id);
-      if (!target) throw Error('返回结果超出了选择范围。');
-      await assertCurrent(this.root, id, target.kind);
-    }
-    await this.save(updates, base);
+    if (!updates.size) return;
+    await schedule(async () => {
+      if (draft !== this.draftId) throw Error('分析期间预演已变化，请重新分析。');
+      for (const id of updates.keys()) {
+        const target = selected.get(id);
+        if (!target) throw Error('返回结果超出了选择范围。');
+        if (this.missing.has(id) || this.descriptions.get(id) !== base.get(id))
+          throw Error('分析期间路径或说明已变化，请重新分析。');
+        await assertCurrent(this.root, id, target.kind);
+      }
+      await this.save(updates, base);
+    });
   }
 
   async output(options: Output, token: vscode.CancellationToken) {

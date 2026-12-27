@@ -30,6 +30,36 @@ exports.createPanel = function createPanel(extension) {
     });
   }
   return {
+    async confirmMigration(snapshot, folder) {
+      const ready = receive('ready');
+      const page = html(extension, panel.webview);
+      // Only the isolated test panel gets this click driver. Exercise the production
+      // conflict list and dialog and observe the message emitted by the submit button.
+      const nonce = page.match(/<script nonce="([^"]+)"/)[1];
+      const driver = `<script nonce="${nonce}">
+        window.addEventListener('message', ({ data }) => {
+          if (data.type !== 'state') return;
+          document.getElementById('conflicts').click();
+          document.querySelector('#tray .traytop button').click();
+          const dialog = document.getElementById('dialog');
+          const pair = dialog.querySelectorAll('.migration-pair span');
+          const row = data.rows.find((r) => r.change);
+          if (dialog.open && pair.length === 2 && pair[0].textContent === row.id && pair[1].textContent === row.path)
+            dialog.querySelector('#buttons .primary').click();
+        });
+      </script>`;
+      panel.webview.html = page.replace('</body>', driver + '</body>');
+      await ready;
+      const root = folder.uri.toString();
+      const submitted = receive('confirmMigration');
+      await panel.webview.postMessage({
+        type: 'state', ...snapshot, trusted: true, view: 'dual', root, roots: [{ key: root, name: folder.name }],
+      });
+      const msg = await submitted;
+      assert.equal(msg.root, root);
+      assert.equal(msg.draftId, snapshot.draftId);
+      return msg.draftId;
+    },
     async open() {
       const ready = receive('ready');
       panel.webview.html = html(extension, panel.webview);

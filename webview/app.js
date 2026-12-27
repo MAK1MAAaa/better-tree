@@ -835,6 +835,22 @@
   function ai(deep) {
     send('analyze', { ids: [...selected], deep });
   }
+  function confirmMigration() {
+    const draftId = state.draftId;
+    const rows = edited();
+    modal('确认迁移完成', '同步说明并清空草稿', () => submit('confirmMigration', { draftId }), true);
+    const list = el('div', 'migration-list');
+    for (const row of rows) {
+      const pair = el('div', 'migration-pair');
+      pair.append(el('span', '', actual(row.id) ? row.id : '新建目录'), icon('arrow'), el('span', '', row.path));
+      list.append(pair);
+    }
+    $('fields').append(
+      el('div', '', '请确认这 ' + rows.length + ' 项变更已在磁盘上完成，并核对文件内容。'),
+      list,
+      el('div', '', '核对路径通过后，将同步 .better-tree.json 并清空预演和撤销记录。不会移动文件。')
+    );
+  }
   function renderTray() {
     const container = $('tray');
     const list = tray === 'issues' ? issues() : edited();
@@ -853,7 +869,9 @@
       'close'
     );
     close.setAttribute('aria-label', '收起列表');
-    top.append(el('div', 'grow'), close);
+    top.append(el('div', 'grow'));
+    if (state.trusted && edited().length) top.append(button('确认迁移完成', confirmMigration, 'check'));
+    top.append(close);
     container.replaceChildren(top);
     for (const r of list) {
       const b = button(
@@ -972,6 +990,7 @@
       ['编辑用途说明', 'edit', () => edit(first()), selected.size !== 1 || !editable(first())],
       ['重命名', 'rename', () => rename(first()), selected.size !== 1],
       ['移动所选项', 'move', destination, !selected.size],
+      ['确认迁移完成', 'check', confirmMigration, !state.trusted || !edited().length],
       ['清空预演', 'reset', () => send('reset'), !state.undo && !state.redo],
     ]);
   $('ai').onclick = (e) =>

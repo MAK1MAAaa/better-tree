@@ -71,6 +71,43 @@ test('敏感路径、越界、链接、二进制和大文件不会进入请求',
   assert.throws(() => buildRequest('test', [{ ...item, source: '测'.repeat(40000) }]), /96 KiB/);
 });
 
+for (const credential of [
+  'DB_PASSWORD=xxx',
+  'password: xxx',
+  'postgres://用户:密码@主机/db',
+  'redis://:虚构值@example.invalid',
+  '{"apiKey":"x"}',
+  "access_token = 'xx'",
+  'secret: "x"',
+  'https://hooks.slack.com/services/fake/example',
+  ...['xoxb', 'xoxp', 'xoxa', 'xoxr', 'xoxs', 'xapp', 'xoxe'].map((prefix) => prefix + '-fake-123'),
+]) {
+  test('凭据不会进入源码、摘要或说明 · ' + credential, () => {
+    assert.equal(analysisItem(entry, true, Buffer.from(credential)), undefined);
+    assert.equal(analysisItem(entry, false, Buffer.from('// ' + credential)), undefined);
+    const directory = analysisItem({ kind: 'directory', id: 'src', description: credential }, false);
+    assert.equal(directory.description, undefined);
+  });
+}
+
+test('截断注释前拦截含密码的长 URI，并检查文件名', () => {
+  const header = '// postgres://user:' + 'x'.repeat(220) + '@example.invalid';
+  assert.equal(analysisItem(entry, false, Buffer.from(header)), undefined);
+  assert.equal(analysisItem({ ...entry, id: 'src/xoxb-fake-123.ts' }, false, data), undefined);
+});
+
+test('保留普通类型声明和比较表达式', () => {
+  const declaration = [
+    'interface Login {',
+    '  password: string',
+    '  secret: string',
+    '}',
+    'export function login(password: string, secret: string) { return password === secret; }',
+  ].join('\n');
+  assert.equal(analysisItem(entry, true, Buffer.from(declaration)).source, declaration);
+  assert.match(analysisItem(entry, false, Buffer.from(declaration)).summary, /password: string/);
+});
+
 test('AI 只能按编号提出候选说明，不能指定任意路径、重复或泄漏密钥', () => {
   const value = JSON.stringify({ items: [{ id: 2, description: '渲染\n登录表单', path: '../unexpected' }] });
   assert.deepEqual([...parseSuggestions(value, [folder, item])], [[entry.id, '渲染 登录表单']]);
@@ -323,12 +360,18 @@ test('拒绝无效设置，保存失败时还原原密钥且错误不回显敏�
 
 test('扩展仅在可信工作区和人工确认后请求，按服务隔离密钥，仅返回用户采纳项', async (t) => {
   const fs = require('node:fs/promises');
-  const root = await fixture(t, { [entry.id]: source, 'extra.ts': '// 另一个文件', '.env': 'SECRET_MARKER' });
+  const root = await fixture(t, {
+    [entry.id]: source,
+    'extra.ts': '// 另一个文件',
+    '.env': 'SECRET_MARKER',
+    'config.yml': '# password: FAKE_MARKER',
+  });
   await fs.symlink(root.fsPath + '/src', root.fsPath + '/link', 'dir');
   const entries = [
     entry,
     { id: 'extra.ts', kind: 'file' },
     { id: '.env', kind: 'file' },
+    { id: 'config.yml', kind: 'file' },
     { id: 'link/auth/LoginForm.tsx', kind: 'file' },
   ];
   const { context, settings } = settingsFixture();
@@ -354,6 +397,10 @@ test('扩展仅在可信工作区和人工确认后请求，按服务隔离密�
     withProgress: (_, run) => run({}, { onCancellationRequested: () => ({ dispose() {} }) }),
     showQuickPick: (items, options) => {
       if (!options.canPickMany) {
+        assert.match(options.title, /已跳过 3 项/);
+        assert.match(options.title, /深度分析|摘要分析/);
+        assert.match(options.title, /mock\.example\/v1 · example|localhost:8000\/v1 · other/);
+        assert.deepEqual(items.slice(3).map((item) => item.label), [entry.id, 'extra.ts']);
         inspected.push(items.map((item) => item.label));
         if (confirm === 'preview') return items[0];
         return confirm ? items.find((item) => item.label.startsWith('发送 ')) : undefined;
@@ -386,7 +433,7 @@ test('扩展仅在可信工作区和人工确认后请求，按服务隔离密�
   confirm = 'preview';
   assert.equal((await analyze(context, root, entries, true)).size, 0);
   assert.match(preview, /BODY_NOT_SHARED/);
-  assert.doesNotMatch(preview, /TEST_KEY|SECRET_MARKER/);
+  assert.doesNotMatch(preview, /TEST_KEY|SECRET_MARKER|FAKE_MARKER/);
   assert.equal(disposed, true);
   assert.equal(requests.length, 0);
   confirm = true;
@@ -394,11 +441,20 @@ test('扩展仅在可信工作区和人工确认后请求，按服务隔离密�
   assert.deepEqual([...approved], [['extra.ts', '采纳说明']]);
   assert.deepEqual(inspected[0].slice(-2), [entry.id, 'extra.ts']);
   assert.equal(requests[0].init.headers.Authorization, 'Bearer TEST_KEY');
-  assert.doesNotMatch(requests[0].init.body, /SECRET_MARKER|BODY_NOT_SHARED|link\/auth/);
+  assert.doesNotMatch(requests[0].init.body, /SECRET_MARKER|FAKE_MARKER|BODY_NOT_SHARED|link\/auth/);
   await saveAISettings(context, { endpoint: 'http://localhost:8000/v1', model: 'other', keyAction: 'keep' });
-  await analyze(context, root, entries, true);
+  let validate;
+  await analyze(context, root, entries, true, (check) => {
+    validate = check;
+  });
   assert.equal(requests[1].url, 'http://localhost:8000/v1/chat/completions');
   assert.equal(requests[1].init.headers.Authorization, undefined);
   assert.match(requests[1].init.body, /BODY_NOT_SHARED/);
-  assert.doesNotMatch(requests[1].init.body, /SECRET_MARKER|link\/auth/);
+  assert.doesNotMatch(requests[1].init.body, /SECRET_MARKER|FAKE_MARKER|link\/auth/);
+  await validate();
+  await fs.writeFile(root.fsPath + '/extra.ts', '// 新内容');
+  await assert.rejects(validate(), /分析期间源内容已变化/);
+  await fs.unlink(root.fsPath + '/extra.ts');
+  await assert.rejects(validate(), /分析期间源内容已变化/);
+  assert.equal(requests.length, 2);
 });
